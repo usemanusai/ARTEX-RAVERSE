@@ -77,6 +77,40 @@ pub fn init(config: &Config) -> Result<()> {
     }
 }
 
+/// Initialize tracing once for the process, on standard error.
+///
+/// Protocol servers own standard output (MCP JSON-RPC), so their logs must not
+/// share it.
+pub fn init_stderr(config: &Config) -> Result<()> {
+    let level = config.telemetry.log_level.to_ascii_lowercase();
+    let filter = config
+        .telemetry
+        .log_filter
+        .clone()
+        .unwrap_or_else(|| format!("artex_universal={level},artex={level},warn"));
+    let env_filter = EnvFilter::try_new(&filter)
+        .map_err(|err| HarnessError::config("telemetry.log_filter", format!("{filter}: {err}")))?;
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_target(true)
+        .with_level(true)
+        .with_writer(std::io::stderr)
+        .with_ansi(false);
+    let initialized = match config.telemetry.log_format {
+        LogFormat::Json => builder
+            .json()
+            .with_current_span(true)
+            .with_span_list(false)
+            .try_init(),
+        LogFormat::Pretty => builder.try_init(),
+    };
+    match initialized {
+        Ok(()) => Ok(()),
+        // A test harness or embedder may have installed a subscriber already.
+        Err(_) => Ok(()),
+    }
+}
+
 /// Record one provider call.
 pub fn record_provider_call(_provider: &str, _model: &str, elapsed: Duration, ok: bool) {
     let metrics = metrics();

@@ -48,6 +48,7 @@ flowchart LR
   T --> MEM[claim.* / evidence.*]
   T --> PLAN[task.*]
   T --> MCP[MCP stdio / HTTP]
+  T --> SK[skill.* bundles]
   T --> POL[Policy engine]
   POL --> AUD[(Audit chain)]
   H --> ST[(SQLite: sessions, messages, receipts, claims, approvals)]
@@ -80,7 +81,10 @@ export OPENAI_API_KEY=...            # or the provider's api_key_env
 cargo run -- doctor                  # verifies config, store, keys, audit chain
 cargo run -- run --purpose software_engineering --prompt "Explain this repository's test layout"
 cargo run -- chat                    # interactive session with approval prompts
-cargo run -- serve                   # HTTP API on 127.0.0.1:8787
+cargo run -- serve                   # HTTP API + operator UI on 127.0.0.1:8787
+cargo run -- report --session <id>   # Markdown (or --format json) session report
+cargo run -- skills                  # indexed SKILL.md bundles
+cargo run -- mcp-serve               # expose the harness as an MCP server over stdio
 ```
 
 `artex serve` prints a generated bearer token when none is configured. Pin one
@@ -106,6 +110,9 @@ with `ARTEX_API_TOKEN` or `server.api_token_env`.
 | GET | `/v1/approvals` | approval requests by status |
 | POST | `/v1/approvals/{id}` | approve or deny |
 | GET | `/v1/audit?verify=true` | audit records and chain verification |
+| GET | `/v1/sessions/{id}/report?format=` | Markdown or JSON session report |
+| GET | `/ui` | embedded operator console (loads with a bearer token) |
+| POST | `/mcp` | one JSON-RPC message to the MCP server surface |
 
 A turn streams `turn_started`, `text_delta`, `thinking_delta`, `tool_started`,
 `tool_finished`, `approval_requested`, `usage`, `compaction`, `turn_completed`
@@ -121,6 +128,25 @@ curl -N http://127.0.0.1:8787/v1/sessions/<id>/messages \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"input":"Summarize the open questions in docs/"}'
 ```
+
+## Observability and automation
+
+- **Reports.** `artex report` and `GET /v1/sessions/{id}/report` project the
+  session's plan, claim ledger with evidence, tool receipts, artifacts, usage
+  and audit state into Markdown or JSON.
+- **Skills.** `<workspace>/skills/<name>/SKILL.md` bundles are indexed at build
+  time, advertised in the prompt, listed by `skill.list` and read by
+  `skill.read`. They grant nothing: every action inside still passes policy.
+- **Notifications.** `[notify] webhook_url` delivers one JSON envelope per
+  subscribed `turn.completed`, `turn.failed`, `approval.requested` or
+  `approval.decided` event, with optional headers and timeout.
+- **OTLP.** `[telemetry] otlp_endpoint` enables OTLP/HTTP JSON trace export for
+  turns and tool calls to `<endpoint>/v1/traces`.
+- **MCP server mode.** `artex mcp-serve` speaks JSON-RPC over stdio;
+  `POST /mcp` answers one JSON-RPC message over the authenticated API. Tools,
+  session reports as resources and purpose charters as prompts are exposed.
+  Approvals cannot prompt in a non-interactive transport, so `ask` resolves to
+  denial there rather than silently running.
 
 ## Security model
 
@@ -142,6 +168,9 @@ curl -N http://127.0.0.1:8787/v1/sessions/<id>/messages \
   interpreters gated behind an explicit policy flag.
 - **Approval flow.** Gated actions persist an approval request, emit it on the
   turn stream, and wait for a decision with a timeout. Denials are audited.
+  The operator UI authenticates with the same bearer token; the HTML shell is
+  public, every data call is not. CLI decisions are observed durably as well as
+  through the in-flight channel.
 - **Secrets never reach the model.** Provider keys come from the environment,
   are wrapped in a type whose `Debug`/`Display`/`Serialize` redact them, and are
   stripped from child process environments. A credential pattern set redacts
@@ -170,6 +199,7 @@ expanded in provider and MCP headers at load time.
 
 ## Non-goals
 
-This crate does not ship a web UI, a multi-tenant user database, a Ghidra bridge
-or a JEPA world model. Those are separate subsystems in the Go tree; see
+This crate does not ship a multi-tenant user database, a Ghidra internals port,
+a JEPA world model or Android tooling. The operator UI is a single embedded
+page, not a multi-user front end. Those remain separate subsystems; see
 PARITY.md for what is and is not implemented here.

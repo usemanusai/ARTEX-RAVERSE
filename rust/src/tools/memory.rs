@@ -410,6 +410,7 @@ mod tests {
             artifacts_dir: dir.join("artifacts"),
             redactor: Arc::new(Redactor::new(&[]).expect("redactor")),
             cancel: CancellationToken::new(),
+            notifier: None,
         }
     }
 

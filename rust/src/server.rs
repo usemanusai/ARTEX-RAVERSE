@@ -16,7 +16,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
@@ -155,19 +155,95 @@ pub fn router(harness: Arc<Harness>, token: Secret) -> Router {
         .route("/v1/sessions/{id}/claims", get(list_claims))
         .route("/v1/sessions/{id}/artifacts", get(list_artifacts))
         .route("/v1/sessions/{id}/receipts", get(list_receipts))
+        .route("/v1/sessions/{id}/report", get(session_report))
         .route("/v1/sessions/{id}/cancel", post(cancel_turn))
         .route("/v1/approvals", get(list_approvals))
         .route("/v1/approvals/{id}", post(decide_approval))
         .route("/v1/audit", get(list_audit))
+        .route("/mcp", post(mcp_rpc))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
         .route("/healthz", get(health))
+        .route("/ui", get(ui_page))
         .route("/readyz", get(ready))
         .merge(protected)
         .layer(DefaultBodyLimit::max(request_limit.max(1024)))
         .layer(middleware::from_fn_with_state(state.clone(), cors))
         .with_state(state)
+}
+
+/// The embedded operator console.
+async fn ui_page() -> Html<&'static str> {
+    telemetry::record_server_request();
+    Html(crate::ui::INDEX_HTML)
+}
+
+#[derive(Debug, Deserialize)]
+struct ReportQuery {
+    format: Option<String>,
+}
+
+/// Render one session as Markdown (default) or JSON.
+async fn session_report(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ReportQuery>,
+) -> std::result::Result<Response, ApiError> {
+    telemetry::record_server_request();
+    let report = crate::report::build(
+        state.harness.store(),
+        &id,
+        state.harness.audit_key().as_ref(),
+    )?;
+    let format = query.format.unwrap_or_else(|| "markdown".to_string());
+    if format.eq_ignore_ascii_case("json") {
+        return Ok(Json(report).into_response());
+    }
+    if !(format.eq_ignore_ascii_case("markdown") || format == "md") {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_format",
+            "format must be markdown or json",
+        ));
+    }
+    Ok((
+        [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+        crate::report::markdown(&report),
+    )
+        .into_response())
+}
+
+/// One JSON-RPC request against the MCP server surface.
+async fn mcp_rpc(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(message): Json<Value>,
+) -> std::result::Result<Response, ApiError> {
+    telemetry::record_server_request();
+    let supplied = headers
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let session_id = match supplied {
+        Some(id) => {
+            state.harness.store().get_session(&id)?;
+            id
+        }
+        None => crate::mcp_server::bootstrap_session(&state.harness)?,
+    };
+    let response = crate::mcp_server::handle(&state.harness, &session_id, &message).await;
+    let mut response = if response.is_null() {
+        // `notifications/initialized` is accepted but expects no body.
+        StatusCode::ACCEPTED.into_response()
+    } else {
+        Json(response).into_response()
+    };
+    if let Ok(value) = HeaderValue::from_str(&session_id) {
+        response.headers_mut().insert("mcp-session-id", value);
+    }
+    Ok(response)
 }
 
 async fn health() -> Json<Value> {
@@ -463,14 +539,22 @@ async fn drive_turn(
             .min(harness.config().server.turn_timeout_secs)
             .max(1),
     );
-    let mut turn = tokio::spawn(harness.run_turn(request));
-    match tokio::time::timeout(limit, &mut turn).await {
-        Ok(Ok(Ok(_))) => {}
+    let mut turn = tokio::spawn(harness.clone().run_turn(request));
+    let notification = match tokio::time::timeout(limit, &mut turn).await {
+        Ok(Ok(Ok(_))) => ("turn.completed", json!({"session_id": session_id})),
         Ok(Ok(Err(err))) => {
             tracing::warn!(session = session_id, error = %err, "turn failed");
+            (
+                "turn.failed",
+                json!({"session_id": session_id, "error": err.to_string()}),
+            )
         }
         Ok(Err(err)) => {
             tracing::warn!(session = session_id, error = %err, "turn task failed");
+            (
+                "turn.failed",
+                json!({"session_id": session_id, "error": err.to_string()}),
+            )
         }
         Err(_) => {
             tracing::warn!(
@@ -485,13 +569,23 @@ async fn drive_turn(
             {
                 turn.abort();
             }
+            (
+                "turn.failed",
+                json!({
+                    "session_id": session_id,
+                    "error": format!("turn exceeded {}s", limit.as_secs()),
+                }),
+            )
         }
-    }
+    };
+    // Release the active-turn slot before best-effort delivery: a slow hook
+    // must not make a finished session answer `turn_in_progress`.
     cancellations.lock().await.remove(&session_id);
     approvals
         .lock()
         .await
         .retain(|_, sender| !sender.is_closed());
+    harness.notify(notification.0, notification.1).await;
 }
 
 /// Merge the turn event stream with approval prompts.

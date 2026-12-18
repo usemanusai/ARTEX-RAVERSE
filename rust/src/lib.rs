@@ -19,15 +19,21 @@ pub mod config;
 pub mod domain;
 pub mod error;
 pub mod mcp;
+pub mod mcp_server;
 pub mod model;
+pub mod notify;
+pub mod otlp;
 pub mod policy;
 pub mod provider;
 pub mod redact;
+pub mod report;
 pub mod secret;
 pub mod server;
+pub mod skills;
 pub mod store;
 pub mod telemetry;
 pub mod tools;
+pub mod ui;
 
 pub use error::{HarnessError, Result};
 

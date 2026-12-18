@@ -14,6 +14,7 @@ pub mod memory;
 pub mod schema;
 pub mod scope;
 pub mod shell;
+pub mod skills;
 pub mod tasks;
 
 use std::collections::BTreeMap;
@@ -165,6 +166,7 @@ pub struct ToolContext {
     pub redactor: Arc<Redactor>,
     pub cancel: CancellationToken,
     pub limits: ToolLimits,
+    pub notifier: Option<Arc<crate::notify::Notifier>>,
 }
 
 /// A URL that passed egress policy, with every address that was checked.
@@ -347,6 +349,18 @@ impl ToolContext {
         Ok(path)
     }
 
+    /// Deliver a notification without letting a slow webhook gate the turn.
+    fn notify_async(&self, event: &str, payload: Value) {
+        let Some(notifier) = &self.notifier else {
+            return;
+        };
+        let notifier = notifier.clone();
+        let event = event.to_string();
+        tokio::spawn(async move {
+            notifier.send(&event, payload).await;
+        });
+    }
+
     /// Apply the approval flow for one decision and audit the result.
     async fn gate(
         &self,
@@ -389,6 +403,17 @@ impl ToolContext {
                     created_at: Utc::now(),
                 };
                 self.audit(tool, capability, resource, "ask", &reason)?;
+                self.notify_async(
+                    "approval.requested",
+                    json!({
+                        "id": id,
+                        "session_id": self.session_id,
+                        "tool": tool,
+                        "capability": capability.as_str(),
+                        "resource": self.redactor.redact(resource),
+                        "reason": self.redactor.redact(&reason),
+                    }),
+                );
                 let outcome = match self.broker.request(request).await {
                     Ok(outcome) => outcome,
                     Err(err) => {
@@ -413,6 +438,15 @@ impl ToolContext {
                         }
                         telemetry::record_approval(true);
                         self.audit(tool, capability, resource, "allow", "operator approved")?;
+                        self.notify_async(
+                            "approval.decided",
+                            json!({
+                                "id": id,
+                                "session_id": self.session_id,
+                                "tool": tool,
+                                "decision": "approved",
+                            }),
+                        );
                         Ok(())
                     }
                     ApprovalOutcome::Denied { reason } => {
@@ -426,6 +460,16 @@ impl ToolContext {
                         telemetry::record_approval(false);
                         telemetry::record_denial();
                         self.audit(tool, capability, resource, "deny", &reason)?;
+                        self.notify_async(
+                            "approval.decided",
+                            json!({
+                                "id": id,
+                                "session_id": self.session_id,
+                                "tool": tool,
+                                "decision": "denied",
+                                "reason": self.redactor.redact(&reason),
+                            }),
+                        );
                         Err(HarnessError::PolicyDenied {
                             capability: capability.as_str().to_string(),
                             resource: resource.to_string(),
@@ -669,6 +713,17 @@ impl ToolRegistry {
 
 /// Build the built-in registry for a policy engine.
 pub fn builtin(http: reqwest::Client) -> Result<ToolRegistry> {
+    builtin_with_skills(
+        http,
+        std::sync::Arc::new(crate::skills::SkillLibrary::default()),
+    )
+}
+
+/// Built-in tools plus the indexed skill library.
+pub fn builtin_with_skills(
+    http: reqwest::Client,
+    skills: std::sync::Arc<crate::skills::SkillLibrary>,
+) -> Result<ToolRegistry> {
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(fs::FsRead))?;
     registry.register(Arc::new(fs::FsWrite))?;
@@ -684,6 +739,8 @@ pub fn builtin(http: reqwest::Client) -> Result<ToolRegistry> {
     registry.register(Arc::new(tasks::TaskUpdate))?;
     registry.register(Arc::new(tasks::TaskList))?;
     registry.register(Arc::new(scope::ScopeCheck))?;
+    registry.register(Arc::new(skills::SkillList::new(skills.clone())))?;
+    registry.register(Arc::new(skills::SkillRead::new(skills.clone())))?;
     Ok(registry)
 }
 
@@ -807,6 +864,7 @@ mod tests {
             artifacts_dir: dir.join("artifacts"),
             redactor: Arc::new(Redactor::new(&[]).expect("redactor")),
             cancel: CancellationToken::new(),
+            notifier: None,
         }
     }
 

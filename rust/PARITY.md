@@ -41,13 +41,16 @@ Status legend:
 
 | Subsystem (Go) | Rust | Status | Notes |
 |---|---|---|---|
-| `mcphttp`, `cmd/artex-mcp-*` | `mcp.rs`, `server.rs` | Partial | MCP client over stdio and streamable HTTP with initialize/tools pagination/calls and capability gating. No OAuth device flow, resources/prompts surface, or MCP server mode. |
-| `server` (HTTP API) | `server.rs` | Partial | Sessions, turns as SSE, tools, providers, ledger, tasks, artifacts, receipts, approvals, audit, metrics, bearer auth, CORS, body limits. No multi-user accounts, JWT sessions, websocket chat bridge, or scheduler. |
-| `web` (UI) | — | Not implemented | No web front end. The API is the integration point. |
-| `telemetry` | `telemetry.rs` | Partial | Structured logs and in-memory metrics. No OpenTelemetry/OTLP export. |
+| `mcphttp`, `cmd/artex-mcp-*` | `mcp.rs`, `mcp_server.rs` | Implemented | MCP client over stdio and streamable HTTP with initialize, tools pagination/calls, resources and prompts, capability gating. Server mode over stdio and authenticated `/mcp`. No OAuth device flow. |
+| `server` (HTTP API) | `server.rs` | Implemented | Sessions, turns as SSE, tools, providers, ledger, tasks, artifacts, receipts, approvals, audit, reports, metrics, bearer auth, CORS, body limits and an MCP JSON-RPC endpoint. No multi-user accounts, JWT sessions, websocket chat bridge, or scheduler. |
+| `web` (UI) | `ui.rs` | Implemented | One embedded operator console at `/ui`: sessions, streaming chat, approvals, audit verification and reports. No build step or external assets. |
+| `telemetry` | `telemetry.rs`, `otlp.rs` | Implemented | Structured logs, in-memory metrics and OTLP/HTTP JSON trace export for turns and tool calls. |
 | `llmrec`, `llmpool`, `sidequestion` | — | Not implemented | No LLM call recording store, pooling, or side-question agents. |
-| `notify`, `report`, `enrich`, `archivestore` | — | Not implemented | No notification channels, report rendering, enrichment providers or archive storage. |
-| `ghidra`, `jepa`, `jepa_service`, `android`, `chatbridge` | — | Not implemented | Reverse-engineering bridge, world model, Android tooling and chat bridges are absent. |
+| `notify` | `notify.rs` | Implemented | One configured webhook with per-event subscription, headers and timeout. |
+| `report` | `report.rs` | Implemented | Markdown/JSON report over sessions, plan, claims, evidence, receipts, artifacts, usage and audit; CLI and API. |
+| `skills` | `skills.rs`, `tools/skills.rs` | Implemented | `SKILL.md` bundles indexed, advertised in the prompt, listable and readable; policy still gates reads. |
+| `enrich`, `archivestore` | — | Not implemented | No enrichment providers or archive storage. |
+| `ghidra`, `jepa`, `jepa_service`, `android`, `chatbridge` | — | Not implemented | Vendor-specific reverse-engineering, world-model, Android and chat-bridge internals are absent; they require their own services, not harness code. |
 | `deploy`, Dockerfiles, `install.sh` | — | Not implemented | The crate builds a single binary; deployment manifests are not ported. |
 
 ## What "universal" required here
