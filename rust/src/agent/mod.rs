@@ -27,7 +27,7 @@ use crate::domain::Purpose;
 use crate::error::{HarnessError, Result};
 use crate::mcp::McpManager;
 use crate::model::{ContentBlock, FinishReason, Message, Usage, estimate_text_tokens};
-use crate::policy::{ApprovalBroker, PolicyEngine};
+use crate::policy::{ApprovalBroker, ApprovalMode, AutoBroker, DenyBroker, PolicyEngine};
 use crate::provider::{
     CompletionRequest, Provider, ProviderEvent, ProviderRegistry, StreamSink, ToolChoice,
 };
@@ -152,6 +152,9 @@ pub struct Harness {
     http: reqwest::Client,
     redactor: Arc<Redactor>,
     mcp: Option<Arc<McpManager>>,
+    skills: Arc<crate::skills::SkillLibrary>,
+    notifier: Option<Arc<crate::notify::Notifier>>,
+    otlp: Option<Arc<crate::otlp::OtlpExporter>>,
     session_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
@@ -195,7 +198,20 @@ impl Harness {
             }
             Err(err) => return Err(err),
         };
-        let mut tools = crate::tools::builtin(http.clone())?;
+        let skills = Arc::new(crate::skills::SkillLibrary::load(
+            &config.skills_dir(&paths),
+            config.skills.max_bundle_bytes,
+        )?);
+        let notifier =
+            crate::notify::Notifier::from_config(&config.notify, http.clone(), redactor.clone())
+                .map(Arc::new);
+        let otlp = crate::otlp::start(
+            config.telemetry.otlp_endpoint.clone(),
+            config.telemetry.otlp_service_name.clone(),
+            config.telemetry.otlp_timeout_secs,
+            http.clone(),
+        );
+        let mut tools = crate::tools::builtin_with_skills(http.clone(), skills.clone())?;
         let mcp = if config.mcp.servers.is_empty() {
             None
         } else {
@@ -216,6 +232,9 @@ impl Harness {
             http,
             redactor,
             mcp,
+            skills,
+            notifier,
+            otlp,
             session_locks: Mutex::new(HashMap::new()),
         }))
     }
@@ -265,6 +284,28 @@ impl Harness {
         &self.http
     }
 
+    /// Configured OTLP exporter.
+    pub fn otlp(&self) -> Option<&Arc<crate::otlp::OtlpExporter>> {
+        self.otlp.as_ref()
+    }
+
+    /// Configured webhook notifier.
+    pub fn notifier(&self) -> Option<&Arc<crate::notify::Notifier>> {
+        self.notifier.as_ref()
+    }
+
+    /// Deliver one notification event if a webhook is configured.
+    pub async fn notify(&self, event: &str, payload: Value) {
+        if let Some(notifier) = &self.notifier {
+            notifier.send(event, payload).await;
+        }
+    }
+
+    /// Indexed skill bundles.
+    pub fn skills(&self) -> &Arc<crate::skills::SkillLibrary> {
+        &self.skills
+    }
+
     /// Connected MCP servers, when configured.
     pub fn mcp(&self) -> Option<&Arc<McpManager>> {
         self.mcp.as_ref()
@@ -273,6 +314,55 @@ impl Harness {
     /// Tool inventory for the configured purpose.
     pub fn tool_inventory(&self) -> Result<Vec<Value>> {
         Ok(self.tools.inventory(self.config.purpose()?))
+    }
+
+    /// Provider-facing tool definitions for one purpose.
+    pub fn tool_definitions(&self, purpose: Purpose) -> Vec<crate::provider::ToolDefinition> {
+        self.tools.definitions(purpose)
+    }
+
+    /// Invoke one tool outside a turn, with the same policy and receipts.
+    ///
+    /// This is the path an MCP server mode uses: the session supplies the
+    /// purpose, and approvals cannot prompt in a non-interactive transport, so
+    /// `ask` resolves to denial rather than silently running the action.
+    pub async fn invoke_tool(
+        &self,
+        session_id: &str,
+        name: &str,
+        input: Value,
+    ) -> Result<ToolOutcome> {
+        let session = self.store.get_session(session_id)?;
+        let purpose = Purpose::parse(&session.purpose)?;
+        let policy = if purpose == self.policy.purpose() {
+            self.policy.clone()
+        } else {
+            Arc::new(PolicyEngine::new(
+                self.config.policy.clone(),
+                self.paths.workspace.clone(),
+                purpose,
+                self.redactor.clone(),
+            )?)
+        };
+        let broker: Arc<dyn ApprovalBroker> = match policy.config().approval {
+            ApprovalMode::Auto => Arc::new(AutoBroker),
+            _ => Arc::new(DenyBroker),
+        };
+        let context = ToolContext {
+            session_id: session_id.to_string(),
+            turn: 0,
+            policy: policy.clone(),
+            store: self.store.clone(),
+            audit_key: self.audit_key.clone(),
+            broker,
+            http: self.http.clone(),
+            data_dir: self.paths.data_dir.clone(),
+            artifacts_dir: self.paths.artifacts.clone(),
+            redactor: self.redactor.clone(),
+            cancel: CancellationToken::new(),
+            limits: ToolLimits::from_policy(&policy),
+        };
+        self.tools.invoke(&context, name, input).await
     }
 
     /// Create a session with the configured purpose unless overridden.
@@ -332,6 +422,8 @@ impl Harness {
         }
         let session = self.store.get_session(&session_id)?;
         let (purpose, provider) = self.session_context(&session)?;
+        let (trace_id, turn_span_id) = crate::otlp::OtlpExporter::new_ids();
+        let turn_started_ns = crate::otlp::epoch_ns();
         // The policy engine carries the purpose because purpose profiles gate
         // capabilities. A session may select a purpose other than the process
         // default, so the engine is rebuilt for that purpose rather than
@@ -478,6 +570,7 @@ impl Harness {
                 plan: &plan,
                 claims: &claims,
                 extra_instructions: &self.config.harness.system_prompt_extra,
+                skills: &self.skills.summaries(),
                 session_id: &session_id,
             });
 
@@ -659,7 +752,15 @@ impl Harness {
             };
             let remaining = (self.config.harness.max_tool_calls as u64).saturating_sub(tool_calls);
             let results = await_with_deadline(
-                self.execute_calls(&context, &calls, &events, &cancel, remaining),
+                self.execute_calls(
+                    &context,
+                    &calls,
+                    &events,
+                    &cancel,
+                    remaining,
+                    &trace_id,
+                    &turn_span_id,
+                ),
                 deadline,
                 &cancel,
                 "executing tool calls",
@@ -692,6 +793,31 @@ impl Harness {
             }
         }
 
+        if let Some(exporter) = &self.otlp {
+            exporter.record(crate::otlp::SpanRecord {
+                trace_id: trace_id.clone(),
+                span_id: turn_span_id.clone(),
+                parent_span_id: None,
+                name: "harness.turn".to_string(),
+                started_ns: turn_started_ns,
+                ended_ns: crate::otlp::epoch_ns(),
+                attributes: vec![
+                    ("session_id".to_string(), session_id.clone()),
+                    ("purpose".to_string(), purpose.id().to_string()),
+                    ("steps".to_string(), steps.to_string()),
+                    ("tool_calls".to_string(), tool_calls.to_string()),
+                    (
+                        "input_tokens".to_string(),
+                        total_usage.input_tokens.to_string(),
+                    ),
+                    (
+                        "output_tokens".to_string(),
+                        total_usage.output_tokens.to_string(),
+                    ),
+                ],
+                error: false,
+            });
+        }
         events.emit(HarnessEvent::TurnCompleted {
             text: final_text.clone(),
             steps,
@@ -724,6 +850,7 @@ impl Harness {
     }
 
     /// Execute tool calls concurrently, preserving result order.
+    #[allow(clippy::too_many_arguments)]
     async fn execute_calls(
         &self,
         context: &ToolContext,
@@ -731,6 +858,8 @@ impl Harness {
         events: &EventSink,
         cancel: &CancellationToken,
         budget: u64,
+        trace_id: &str,
+        parent_span_id: &str,
     ) -> Result<Vec<ToolOutcome>> {
         let concurrency = self.config.harness.tool_concurrency.max(1);
         let semaphore = Arc::new(Semaphore::new(concurrency));
@@ -784,6 +913,7 @@ impl Harness {
                     );
                 }
                 let started = Instant::now();
+                let started_ns = crate::otlp::epoch_ns();
                 let outcome = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => ToolOutcome::err(
@@ -794,6 +924,22 @@ impl Harness {
                         Err(err) => ToolOutcome::err(format!("{}: {}", err.code(), err)),
                     },
                 };
+                if let Some(exporter) = &self.otlp {
+                    exporter.record(crate::otlp::SpanRecord {
+                        trace_id: trace_id.to_string(),
+                        span_id: crate::otlp::hex_id(8),
+                        parent_span_id: Some(parent_span_id.to_string()),
+                        name: format!("tool.{}", name),
+                        started_ns,
+                        ended_ns: crate::otlp::epoch_ns(),
+                        attributes: vec![
+                            ("session_id".to_string(), context.session_id.clone()),
+                            ("tool".to_string(), name.clone()),
+                            ("is_error".to_string(), outcome.is_error.to_string()),
+                        ],
+                        error: outcome.is_error,
+                    });
+                }
                 (index, outcome, started.elapsed().as_millis() as u64)
             }));
         }

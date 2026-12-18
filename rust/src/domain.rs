@@ -413,6 +413,7 @@ fn tool_is_allowed_by_profile(profile: &PurposeProfile, name: &str) -> bool {
         || name.starts_with("evidence.")
         || name.starts_with("task.")
         || name.starts_with("scope.")
+        || name.starts_with("skill.")
         || name.starts_with("finding.");
     if read_only {
         return true;

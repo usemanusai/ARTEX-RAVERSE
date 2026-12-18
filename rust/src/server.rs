@@ -16,7 +16,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
@@ -155,19 +155,81 @@ pub fn router(harness: Arc<Harness>, token: Secret) -> Router {
         .route("/v1/sessions/{id}/claims", get(list_claims))
         .route("/v1/sessions/{id}/artifacts", get(list_artifacts))
         .route("/v1/sessions/{id}/receipts", get(list_receipts))
+        .route("/v1/sessions/{id}/report", get(session_report))
         .route("/v1/sessions/{id}/cancel", post(cancel_turn))
         .route("/v1/approvals", get(list_approvals))
         .route("/v1/approvals/{id}", post(decide_approval))
         .route("/v1/audit", get(list_audit))
+        .route("/mcp", post(mcp_rpc))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
         .route("/healthz", get(health))
+        .route("/ui", get(ui_page))
         .route("/readyz", get(ready))
         .merge(protected)
         .layer(DefaultBodyLimit::max(request_limit.max(1024)))
         .layer(middleware::from_fn_with_state(state.clone(), cors))
         .with_state(state)
+}
+
+/// The embedded operator console.
+async fn ui_page() -> Html<&'static str> {
+    telemetry::record_server_request();
+    Html(crate::ui::INDEX_HTML)
+}
+
+#[derive(Debug, Deserialize)]
+struct ReportQuery {
+    format: Option<String>,
+}
+
+/// Render one session as Markdown (default) or JSON.
+async fn session_report(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ReportQuery>,
+) -> std::result::Result<Response, ApiError> {
+    telemetry::record_server_request();
+    let report = crate::report::build(
+        state.harness.store(),
+        &id,
+        state.harness.audit_key().as_ref(),
+    )?;
+    let format = query.format.unwrap_or_else(|| "markdown".to_string());
+    if format.eq_ignore_ascii_case("json") {
+        return Ok(Json(report).into_response());
+    }
+    if !(format.eq_ignore_ascii_case("markdown") || format == "md") {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_format",
+            "format must be markdown or json",
+        ));
+    }
+    Ok((
+        [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+        crate::report::markdown(&report),
+    )
+        .into_response())
+}
+
+/// One JSON-RPC request against the MCP server surface.
+async fn mcp_rpc(
+    State(state): State<AppState>,
+    Json(message): Json<Value>,
+) -> std::result::Result<Json<Value>, ApiError> {
+    telemetry::record_server_request();
+    let session_id = crate::mcp_server::bootstrap_session(&state.harness)?;
+    let response = crate::mcp_server::handle(&state.harness, &session_id, &message).await;
+    if response.is_null() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "no_response",
+            "this notification takes no response",
+        ));
+    }
+    Ok(Json(response))
 }
 
 async fn health() -> Json<Value> {
@@ -463,11 +525,21 @@ async fn drive_turn(
             .min(harness.config().server.turn_timeout_secs)
             .max(1),
     );
-    let mut turn = tokio::spawn(harness.run_turn(request));
+    let mut turn = tokio::spawn(harness.clone().run_turn(request));
     match tokio::time::timeout(limit, &mut turn).await {
-        Ok(Ok(Ok(_))) => {}
+        Ok(Ok(Ok(_))) => {
+            harness
+                .notify("turn.completed", json!({"session_id": session_id}))
+                .await;
+        }
         Ok(Ok(Err(err))) => {
             tracing::warn!(session = session_id, error = %err, "turn failed");
+            harness
+                .notify(
+                    "turn.failed",
+                    json!({"session_id": session_id, "error": err.to_string()}),
+                )
+                .await;
         }
         Ok(Err(err)) => {
             tracing::warn!(session = session_id, error = %err, "turn task failed");

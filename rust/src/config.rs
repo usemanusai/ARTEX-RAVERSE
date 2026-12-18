@@ -532,6 +532,10 @@ pub struct TelemetryConfig {
     pub log_level: String,
     pub log_format: LogFormat,
     pub log_filter: Option<String>,
+    /// OTLP/HTTP base URL; traces are posted to `<endpoint>/v1/traces`.
+    pub otlp_endpoint: Option<String>,
+    pub otlp_service_name: String,
+    pub otlp_timeout_secs: u64,
 }
 
 impl Default for TelemetryConfig {
@@ -540,6 +544,50 @@ impl Default for TelemetryConfig {
             log_level: default_log_level(),
             log_format: default_log_format(),
             log_filter: None,
+            otlp_endpoint: None,
+            otlp_service_name: "artex-universal".to_string(),
+            otlp_timeout_secs: 10,
+        }
+    }
+}
+
+/// Skill bundle configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkillsConfig {
+    /// Directory holding one folder per skill. Defaults to `<workspace>/skills`.
+    pub dir: Option<PathBuf>,
+    pub max_bundle_bytes: usize,
+}
+
+impl Default for SkillsConfig {
+    fn default() -> Self {
+        SkillsConfig {
+            dir: None,
+            max_bundle_bytes: 2 * 1024 * 1024,
+        }
+    }
+}
+
+/// Webhook notification configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotifyConfig {
+    /// Endpoint that receives one JSON envelope per subscribed event.
+    pub webhook_url: Option<Secret>,
+    pub headers: BTreeMap<String, String>,
+    /// Events to deliver; empty subscribes to every supported event.
+    pub events: Vec<String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        NotifyConfig {
+            webhook_url: None,
+            headers: BTreeMap::new(),
+            events: Vec::new(),
+            timeout_secs: 10,
         }
     }
 }
@@ -582,6 +630,8 @@ pub struct Config {
     pub default_provider: Option<String>,
     pub policy: PolicyConfig,
     pub server: ServerConfig,
+    pub skills: SkillsConfig,
+    pub notify: NotifyConfig,
     pub compaction: CompactionConfig,
     pub mcp: McpConfig,
     pub telemetry: TelemetryConfig,
@@ -977,6 +1027,14 @@ impl Config {
     }
 
     /// Model identifier to request, honoring the harness override.
+    /// Directory to index skills from.
+    pub fn skills_dir(&self, paths: &ResolvedPaths) -> PathBuf {
+        match &self.skills.dir {
+            Some(dir) => dir.clone(),
+            None => paths.workspace.join("skills"),
+        }
+    }
+
     pub fn effective_model(&self) -> Result<String> {
         if let Some(model) = &self.harness.model
             && !model.trim().is_empty()

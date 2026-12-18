@@ -8,6 +8,7 @@
 
 use crate::domain::Purpose;
 use crate::provider::ToolDefinition;
+use crate::skills::SkillSummary;
 use crate::store::{Claim, TaskItem};
 
 /// Inputs to prompt construction.
@@ -20,6 +21,7 @@ pub struct PromptInputs<'a> {
     pub plan: &'a [TaskItem],
     pub claims: &'a [Claim],
     pub extra_instructions: &'a str,
+    pub skills: &'a [SkillSummary],
     pub session_id: &'a str,
 }
 
@@ -257,6 +259,7 @@ mod tests {
             plan: &[task()],
             claims: &[claim()],
             extra_instructions: "Stay inside the approved host list.",
+            skills: &[],
             session_id: "session-1",
         });
         assert!(prompt.contains("authorized security assessor"));
@@ -280,6 +283,7 @@ mod tests {
             plan: &[],
             claims: &[],
             extra_instructions: "",
+            skills: &[],
             session_id: "s",
         });
         assert!(prompt.contains("No plan yet"));

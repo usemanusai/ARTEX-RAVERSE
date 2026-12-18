@@ -501,6 +501,76 @@ impl McpClient {
             .await
     }
 
+    /// List resources the remote server exposes, following pagination.
+    pub async fn list_resources(&self) -> Result<Vec<Value>> {
+        let mut resources = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..64 {
+            let params = match &cursor {
+                Some(cursor) => json!({"cursor": cursor}),
+                None => json!({}),
+            };
+            let result = self.request("resources/list", params).await?;
+            if let Some(page) = result.get("resources").and_then(Value::as_array) {
+                resources.extend(page.iter().cloned());
+            }
+            match result.get("nextCursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() => cursor = Some(next.to_string()),
+                _ => return Ok(resources),
+            }
+        }
+        Err(HarnessError::Mcp {
+            server: self.name.clone(),
+            message: "resources/list pagination exceeded 64 pages".to_string(),
+        })
+    }
+
+    /// Read one resource by URI.
+    pub async fn read_resource(&self, uri: &str) -> Result<Value> {
+        if uri.trim().is_empty() {
+            return Err(HarnessError::invalid("uri", "resource uri is required"));
+        }
+        self.request("resources/read", json!({"uri": uri})).await
+    }
+
+    /// List prompt templates the remote server exposes.
+    pub async fn list_prompts(&self) -> Result<Vec<Value>> {
+        let mut prompts = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..64 {
+            let params = match &cursor {
+                Some(cursor) => json!({"cursor": cursor}),
+                None => json!({}),
+            };
+            let result = self.request("prompts/list", params).await?;
+            if let Some(page) = result.get("prompts").and_then(Value::as_array) {
+                prompts.extend(page.iter().cloned());
+            }
+            match result.get("nextCursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() => cursor = Some(next.to_string()),
+                _ => return Ok(prompts),
+            }
+        }
+        Err(HarnessError::Mcp {
+            server: self.name.clone(),
+            message: "prompts/list pagination exceeded 64 pages".to_string(),
+        })
+    }
+
+    /// Fetch one prompt template with its arguments.
+    pub async fn get_prompt(&self, name: &str, arguments: Value) -> Result<Value> {
+        if name.trim().is_empty() {
+            return Err(HarnessError::invalid("name", "prompt name is required"));
+        }
+        let arguments = match arguments {
+            Value::Null => json!({}),
+            Value::Object(map) => Value::Object(map),
+            _ => json!({}),
+        };
+        self.request("prompts/get", json!({"name": name, "arguments": arguments}))
+            .await
+    }
+
     /// Perform the initialize handshake.
     pub async fn initialize(&self) -> Result<Value> {
         let result = self
@@ -635,6 +705,83 @@ impl McpClient {
             "transport": if self.config.url.is_some() { "http" } else { "stdio" },
             "timeout_secs": self.config.timeout_secs,
         })
+    }
+}
+
+/// Non-tool MCP surfaces: resources and prompt templates.
+#[derive(Debug, Clone, Copy)]
+enum McpSurface {
+    Resources,
+    Resource,
+    Prompts,
+    Prompt,
+}
+
+/// A resources/prompts call adapted into the tool registry.
+pub struct McpSurfaceTool {
+    client: Arc<McpClient>,
+    spec: ToolSpec,
+    surface: McpSurface,
+}
+
+#[async_trait]
+impl Tool for McpSurfaceTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    async fn invoke(&self, ctx: &ToolContext, input: Value) -> Result<ToolOutcome> {
+        match &self.client.config.url {
+            Some(url) => {
+                ctx.authorize_url(&self.spec.name, url).await?;
+            }
+            None => {
+                let program = self.client.config.command.clone().unwrap_or_default();
+                ctx.authorize_command(&self.spec.name, &program, &self.client.config.args, false)
+                    .await?;
+            }
+        }
+        let result = match self.surface {
+            McpSurface::Resources => {
+                let resources = self.client.list_resources().await?;
+                TemplateOutcome::value(json!({"resources": resources}))
+            }
+            McpSurface::Resource => {
+                let uri = input
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| HarnessError::invalid("uri", "`uri` is required"))?;
+                TemplateOutcome::value(self.client.read_resource(uri).await?)
+            }
+            McpSurface::Prompts => {
+                let prompts = self.client.list_prompts().await?;
+                TemplateOutcome::value(json!({"prompts": prompts}))
+            }
+            McpSurface::Prompt => {
+                let name = input
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| HarnessError::invalid("name", "`name` is required"))?;
+                let arguments = input.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                TemplateOutcome::value(self.client.get_prompt(name, arguments).await?)
+            }
+        };
+        Ok(ToolOutcome::ok_with(
+            serde_json::to_string_pretty(&result.value)
+                .unwrap_or_else(|_| result.value.to_string()),
+            json!({"server": self.client.name}),
+        ))
+    }
+}
+
+/// Holder that keeps the surface result shape explicit.
+struct TemplateOutcome {
+    value: Value,
+}
+
+impl TemplateOutcome {
+    fn value(value: Value) -> Self {
+        TemplateOutcome { value }
     }
 }
 
@@ -801,6 +948,51 @@ impl McpManager {
                     client: client.clone(),
                     spec,
                     remote_name: name.to_string(),
+                }));
+            }
+            let transport_capability = match &server.url {
+                Some(_) => crate::policy::Capability::NetEgress,
+                None => crate::policy::Capability::ProcessExec,
+            };
+            let surfaces = [
+                (
+                    "resource.list",
+                    "List resources the MCP server exposes",
+                    json!({"type": "object", "properties": {}, "additionalProperties": false}),
+                    McpSurface::Resources,
+                ),
+                (
+                    "resource.read",
+                    "Read one MCP resource by URI",
+                    json!({"type": "object", "properties": {"uri": {"type": "string", "minLength": 1}}, "required": ["uri"], "additionalProperties": false}),
+                    McpSurface::Resource,
+                ),
+                (
+                    "prompt.list",
+                    "List prompt templates the MCP server exposes",
+                    json!({"type": "object", "properties": {}, "additionalProperties": false}),
+                    McpSurface::Prompts,
+                ),
+                (
+                    "prompt.get",
+                    "Fetch one MCP prompt template with arguments",
+                    json!({"type": "object", "properties": {"name": {"type": "string", "minLength": 1}, "arguments": {"type": "object"}}, "required": ["name"], "additionalProperties": false}),
+                    McpSurface::Prompt,
+                ),
+            ];
+            for (suffix, description, schema, surface) in surfaces {
+                let spec = ToolSpec {
+                    name: server.namespaced_tool(suffix),
+                    description: format!("[MCP: {}] {}", server.name, description),
+                    input_schema: schema,
+                    capabilities: vec![transport_capability],
+                    read_only: true,
+                };
+                spec.definition().validate()?;
+                tools.push(Arc::new(McpSurfaceTool {
+                    client: client.clone(),
+                    spec,
+                    surface,
                 }));
             }
             clients.push(client);

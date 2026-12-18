@@ -45,6 +45,8 @@ pub struct Cli {
 /// Available subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Serve JSON-RPC over standard input/output as an MCP server.
+    McpServe,
     /// Serve the HTTP API.
     Serve {
         /// Override the configured bind address.
@@ -128,6 +130,21 @@ pub enum Command {
     Approvals {
         #[command(subcommand)]
         action: ApprovalsAction,
+    },
+    /// List indexed skill bundles.
+    Skills {
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render a session report.
+    Report {
+        /// Session id to report on.
+        #[arg(long)]
+        session: String,
+        /// markdown (default) or json.
+        #[arg(long, default_value = "markdown")]
+        format: String,
     },
 }
 
@@ -250,6 +267,13 @@ impl Cli {
             Command::Doctor { json: as_json } => {
                 let config = load_config(config_path.clone())?;
                 doctor(config, as_json, config_path).await
+            }
+            Command::McpServe => {
+                let config = load_config(config_path)?;
+                let harness = Harness::build_with(config, ProviderMode::BestEffort).await?;
+                crate::mcp_server::serve_stdio(harness.clone()).await?;
+                harness.shutdown().await;
+                Ok(())
             }
             Command::Serve { bind } => {
                 let config = load_config(config_path)?;
@@ -502,6 +526,53 @@ impl Cli {
                     }
                 }
             }
+            Command::Skills { json: as_json } => {
+                let config = load_config(config_path)?;
+                let harness = Harness::build_with(config, ProviderMode::BestEffort).await?;
+                let summaries = harness.skills().summaries();
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "root": harness.skills().root().to_string_lossy(),
+                            "skills": summaries,
+                        }))
+                        .unwrap_or_else(|_| "{}".to_string())
+                    );
+                } else if summaries.is_empty() {
+                    println!("no skills under {}", harness.skills().root().display());
+                } else {
+                    for skill in &summaries {
+                        println!(
+                            "{:<24} {:>7} bytes  {}",
+                            skill.name, skill.bytes, skill.description
+                        );
+                    }
+                }
+                harness.shutdown().await;
+                Ok(())
+            }
+            Command::Report { session, format } => {
+                let config = load_config(config_path)?;
+                let harness = Harness::build_with(config, ProviderMode::BestEffort).await?;
+                let report =
+                    crate::report::build(harness.store(), &session, harness.audit_key().as_ref())?;
+                if format.eq_ignore_ascii_case("json") {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+                    );
+                } else if format.eq_ignore_ascii_case("markdown") || format == "md" {
+                    println!("{}", crate::report::markdown(&report));
+                } else {
+                    bail!(
+                        "unsupported report format `{}`; use markdown or json",
+                        format
+                    );
+                }
+                harness.shutdown().await;
+                Ok(())
+            }
             Command::Mcp { action } => match action {
                 McpAction::List => {
                     let config = load_config(config_path)?;
@@ -652,7 +723,29 @@ async fn run_once(
         })
         .await;
     let _ = printer.await;
-    let report = report?;
+    let report = match report {
+        Ok(report) => report,
+        Err(err) => {
+            harness
+                .notify(
+                    "turn.failed",
+                    json!({"session_id": session.id, "error": err.to_string()}),
+                )
+                .await;
+            return Err(err);
+        }
+    };
+    harness
+        .notify(
+            "turn.completed",
+            json!({
+                "session_id": session.id,
+                "steps": report.steps,
+                "tool_calls": report.tool_calls,
+                "usage": report.usage,
+            }),
+        )
+        .await;
     if as_json {
         println!(
             "{}",
@@ -893,6 +986,19 @@ async fn chat(
                         println!("- {}", tool["name"].as_str().unwrap_or(""));
                     }
                 }
+                "/skills" => {
+                    for skill in harness.skills().summaries() {
+                        println!("- {}: {}", skill.name, skill.description);
+                    }
+                }
+                "/report" => {
+                    let report = crate::report::build(
+                        harness.store(),
+                        &session.id,
+                        harness.audit_key().as_ref(),
+                    )?;
+                    println!("{}", crate::report::markdown(&report));
+                }
                 "/session" => {
                     println!(
                         "{} ({}) created {}",
@@ -1023,10 +1129,22 @@ turn_timeout_secs = 1800
 approval_timeout_secs = 900
 cors_origins = []
 
+[skills]
+# dir = "./skills"            # defaults to <workspace>/skills
+max_bundle_bytes = 2097152
+
+[notify]
+# webhook_url = "https://example.invalid/hook"
+# events = ["turn.completed", "turn.failed"]
+timeout_secs = 10
+
 [telemetry]
 log_level = "info"
 log_format = "pretty"        # pretty | json
 # log_filter = "artex_universal=debug,warn"
+# otlp_endpoint = "http://127.0.0.1:4318"
+otlp_service_name = "artex-universal"
+otlp_timeout_secs = 10
 
 [storage]
 # database = "./.artex/artex.db"

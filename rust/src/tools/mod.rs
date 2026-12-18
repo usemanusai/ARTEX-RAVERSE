@@ -14,6 +14,7 @@ pub mod memory;
 pub mod schema;
 pub mod scope;
 pub mod shell;
+pub mod skills;
 pub mod tasks;
 
 use std::collections::BTreeMap;
@@ -669,6 +670,17 @@ impl ToolRegistry {
 
 /// Build the built-in registry for a policy engine.
 pub fn builtin(http: reqwest::Client) -> Result<ToolRegistry> {
+    builtin_with_skills(
+        http,
+        std::sync::Arc::new(crate::skills::SkillLibrary::default()),
+    )
+}
+
+/// Built-in tools plus the indexed skill library.
+pub fn builtin_with_skills(
+    http: reqwest::Client,
+    skills: std::sync::Arc<crate::skills::SkillLibrary>,
+) -> Result<ToolRegistry> {
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(fs::FsRead))?;
     registry.register(Arc::new(fs::FsWrite))?;
@@ -684,6 +696,8 @@ pub fn builtin(http: reqwest::Client) -> Result<ToolRegistry> {
     registry.register(Arc::new(tasks::TaskUpdate))?;
     registry.register(Arc::new(tasks::TaskList))?;
     registry.register(Arc::new(scope::ScopeCheck))?;
+    registry.register(Arc::new(skills::SkillList::new(skills.clone())))?;
+    registry.register(Arc::new(skills::SkillRead::new(skills.clone())))?;
     Ok(registry)
 }
 
