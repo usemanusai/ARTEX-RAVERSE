@@ -27,10 +27,8 @@ pub struct SpanRecord {
 /// Optional exporter bound to one OTLP/HTTP endpoint.
 pub struct OtlpExporter {
     endpoint: String,
-    service_name: String,
-    timeout: Duration,
-    client: reqwest::Client,
-    queue: mpsc::UnboundedSender<SpanRecord>,
+    queue: std::sync::Mutex<Option<mpsc::UnboundedSender<SpanRecord>>>,
+    worker: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// Start the exporter and its background sender when configured.
@@ -45,21 +43,15 @@ pub fn start(
         .filter(|value| !value.is_empty());
     let endpoint = endpoint?;
     let (queue, mut receiver) = mpsc::unbounded_channel::<SpanRecord>();
-    let exporter = OtlpExporter {
-        endpoint: endpoint.clone(),
-        service_name,
-        timeout: Duration::from_secs(timeout_secs.max(1)),
-        client,
-        queue,
-    };
-    let client = exporter.client.clone();
-    let service = exporter.service_name.clone();
-    let timeout = exporter.timeout;
-    tokio::spawn(async move {
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+    let worker_endpoint = endpoint.clone();
+    let worker_client = client.clone();
+    let worker_service = service_name.clone();
+    let worker = tokio::spawn(async move {
         while let Some(span) = receiver.recv().await {
-            let body = envelope(&service, &span);
-            let url = format!("{}/v1/traces", endpoint);
-            match client
+            let body = envelope(&worker_service, &span);
+            let url = format!("{}/v1/traces", worker_endpoint);
+            match worker_client
                 .post(&url)
                 .timeout(timeout)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -80,13 +72,36 @@ pub fn start(
             }
         }
     });
+    let exporter = OtlpExporter {
+        endpoint,
+        queue: std::sync::Mutex::new(Some(queue)),
+        worker: std::sync::Mutex::new(Some(worker)),
+    };
     Some(std::sync::Arc::new(exporter))
 }
 
 impl OtlpExporter {
     /// Queue one finished span for export.
     pub fn record(&self, span: SpanRecord) {
-        let _ = self.queue.send(span);
+        if let Some(queue) = self.queue.lock().expect("OTLP queue lock").as_ref() {
+            let _ = queue.send(span);
+        }
+    }
+
+    /// Drain queued spans, then stop the worker.
+    pub async fn shutdown(&self) {
+        let sender = {
+            let mut queue = self.queue.lock().expect("OTLP queue lock");
+            queue.take()
+        };
+        drop(sender);
+        let worker = {
+            let mut worker = self.worker.lock().expect("OTLP worker lock");
+            worker.take()
+        };
+        if let Some(worker) = worker {
+            let _ = tokio::time::timeout(Duration::from_secs(30), worker).await;
+        }
     }
 
     /// Build IDs for a new trace and root span.

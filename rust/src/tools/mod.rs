@@ -166,6 +166,7 @@ pub struct ToolContext {
     pub redactor: Arc<Redactor>,
     pub cancel: CancellationToken,
     pub limits: ToolLimits,
+    pub notifier: Option<Arc<crate::notify::Notifier>>,
 }
 
 /// A URL that passed egress policy, with every address that was checked.
@@ -390,6 +391,21 @@ impl ToolContext {
                     created_at: Utc::now(),
                 };
                 self.audit(tool, capability, resource, "ask", &reason)?;
+                if let Some(notifier) = &self.notifier {
+                    notifier
+                        .send(
+                            "approval.requested",
+                            json!({
+                                "id": id,
+                                "session_id": self.session_id,
+                                "tool": tool,
+                                "capability": capability.as_str(),
+                                "resource": self.redactor.redact(resource),
+                                "reason": self.redactor.redact(&reason),
+                            }),
+                        )
+                        .await;
+                }
                 let outcome = match self.broker.request(request).await {
                     Ok(outcome) => outcome,
                     Err(err) => {
@@ -414,6 +430,19 @@ impl ToolContext {
                         }
                         telemetry::record_approval(true);
                         self.audit(tool, capability, resource, "allow", "operator approved")?;
+                        if let Some(notifier) = &self.notifier {
+                            notifier
+                                .send(
+                                    "approval.decided",
+                                    json!({
+                                        "id": id,
+                                        "session_id": self.session_id,
+                                        "tool": tool,
+                                        "decision": "approved",
+                                    }),
+                                )
+                                .await;
+                        }
                         Ok(())
                     }
                     ApprovalOutcome::Denied { reason } => {
@@ -427,6 +456,20 @@ impl ToolContext {
                         telemetry::record_approval(false);
                         telemetry::record_denial();
                         self.audit(tool, capability, resource, "deny", &reason)?;
+                        if let Some(notifier) = &self.notifier {
+                            notifier
+                                .send(
+                                    "approval.decided",
+                                    json!({
+                                        "id": id,
+                                        "session_id": self.session_id,
+                                        "tool": tool,
+                                        "decision": "denied",
+                                        "reason": self.redactor.redact(&reason),
+                                    }),
+                                )
+                                .await;
+                        }
                         Err(HarnessError::PolicyDenied {
                             capability: capability.as_str().to_string(),
                             resource: resource.to_string(),
@@ -821,6 +864,7 @@ mod tests {
             artifacts_dir: dir.join("artifacts"),
             redactor: Arc::new(Redactor::new(&[]).expect("redactor")),
             cancel: CancellationToken::new(),
+            notifier: None,
         }
     }
 

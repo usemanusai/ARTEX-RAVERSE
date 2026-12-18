@@ -449,6 +449,7 @@ async fn mcp_stdio_server_is_registered_and_callable() {
         artifacts_dir: harness.paths().artifacts.clone(),
         redactor: harness.redactor().clone(),
         cancel: CancellationToken::new(),
+        notifier: None,
     };
     let outcome = harness
         .tools()
@@ -495,6 +496,7 @@ async fn policy_denials_are_audited_even_when_a_tool_fails() {
         artifacts_dir: data.path().join("artifacts"),
         redactor: Arc::new(Redactor::new(&[]).expect("redactor")),
         cancel: CancellationToken::new(),
+        notifier: None,
     };
     let registry = artex_universal::tools::builtin(reqwest::Client::new()).expect("registry");
     let tool = registry
@@ -688,6 +690,120 @@ async fn ui_and_report_routes_serve_real_content() {
             .expect("tools")
             .iter()
             .any(|tool| tool["name"] == "fs.read")
+    );
+
+    let initialize = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", "Bearer token-123")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+                        .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let session_header = initialize
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("MCP session header")
+        .to_string();
+    assert!(
+        !initialize
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes()
+            .is_empty()
+    );
+
+    let notified = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", "Bearer token-123")
+                .header("content-type", "application/json")
+                .header("mcp-session-id", &session_header)
+                .body(axum::body::Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/initialized",
+                        "params": {}
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(notified.status(), axum::http::StatusCode::ACCEPTED);
+
+    let added = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", "Bearer token-123")
+                .header("content-type", "application/json")
+                .header("mcp-session-id", &session_header)
+                .body(axum::body::Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {"name": "task.add", "arguments": {"title": "from mcp"}}
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let added: Value =
+        serde_json::from_slice(&added.into_body().collect().await.expect("body").to_bytes())
+            .expect("json");
+    assert_eq!(added["result"]["isError"], false);
+
+    let listed = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", "Bearer token-123")
+                .header("content-type", "application/json")
+                .header("mcp-session-id", &session_header)
+                .body(axum::body::Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {"name": "task.list", "arguments": {}}
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let listed: Value =
+        serde_json::from_slice(&listed.into_body().collect().await.expect("body").to_bytes())
+            .expect("json");
+    assert!(
+        listed["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("from mcp")
     );
     harness.shutdown().await;
 }

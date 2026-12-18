@@ -217,19 +217,33 @@ async fn session_report(
 /// One JSON-RPC request against the MCP server surface.
 async fn mcp_rpc(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(message): Json<Value>,
-) -> std::result::Result<Json<Value>, ApiError> {
+) -> std::result::Result<Response, ApiError> {
     telemetry::record_server_request();
-    let session_id = crate::mcp_server::bootstrap_session(&state.harness)?;
+    let supplied = headers
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let session_id = match supplied {
+        Some(id) => {
+            state.harness.store().get_session(&id)?;
+            id
+        }
+        None => crate::mcp_server::bootstrap_session(&state.harness)?,
+    };
     let response = crate::mcp_server::handle(&state.harness, &session_id, &message).await;
-    if response.is_null() {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "no_response",
-            "this notification takes no response",
-        ));
+    let mut response = if response.is_null() {
+        // `notifications/initialized` is accepted but expects no body.
+        StatusCode::ACCEPTED.into_response()
+    } else {
+        Json(response).into_response()
+    };
+    if let Ok(value) = HeaderValue::from_str(&session_id) {
+        response.headers_mut().insert("mcp-session-id", value);
     }
-    Ok(Json(response))
+    Ok(response)
 }
 
 async fn health() -> Json<Value> {
@@ -526,23 +540,21 @@ async fn drive_turn(
             .max(1),
     );
     let mut turn = tokio::spawn(harness.clone().run_turn(request));
-    match tokio::time::timeout(limit, &mut turn).await {
-        Ok(Ok(Ok(_))) => {
-            harness
-                .notify("turn.completed", json!({"session_id": session_id}))
-                .await;
-        }
+    let notification = match tokio::time::timeout(limit, &mut turn).await {
+        Ok(Ok(Ok(_))) => ("turn.completed", json!({"session_id": session_id})),
         Ok(Ok(Err(err))) => {
             tracing::warn!(session = session_id, error = %err, "turn failed");
-            harness
-                .notify(
-                    "turn.failed",
-                    json!({"session_id": session_id, "error": err.to_string()}),
-                )
-                .await;
+            (
+                "turn.failed",
+                json!({"session_id": session_id, "error": err.to_string()}),
+            )
         }
         Ok(Err(err)) => {
             tracing::warn!(session = session_id, error = %err, "turn task failed");
+            (
+                "turn.failed",
+                json!({"session_id": session_id, "error": err.to_string()}),
+            )
         }
         Err(_) => {
             tracing::warn!(
@@ -557,13 +569,23 @@ async fn drive_turn(
             {
                 turn.abort();
             }
+            (
+                "turn.failed",
+                json!({
+                    "session_id": session_id,
+                    "error": format!("turn exceeded {}s", limit.as_secs()),
+                }),
+            )
         }
-    }
+    };
+    // Release the active-turn slot before best-effort delivery: a slow hook
+    // must not make a finished session answer `turn_in_progress`.
     cancellations.lock().await.remove(&session_id);
     approvals
         .lock()
         .await
         .retain(|_, sender| !sender.is_closed());
+    harness.notify(notification.0, notification.1).await;
 }
 
 /// Merge the turn event stream with approval prompts.

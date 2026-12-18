@@ -55,6 +55,26 @@ pub fn build(inputs: &PromptInputs<'_>) -> String {
     out.push_str(inputs.policy_summary);
     out.push_str("\n\n");
 
+    if !inputs.skills.is_empty() {
+        out.push_str("# Skills\n\n");
+        out.push_str(
+            "Operator-authored procedures are available. Read one with `skill.read` before \
+             following it; a skill describes intent, not extra permission.\n\n",
+        );
+        for skill in inputs.skills {
+            out.push_str(&format!(
+                "- `{}` — {}\n",
+                skill.name,
+                if skill.description.trim().is_empty() {
+                    "no description"
+                } else {
+                    skill.description.as_str()
+                }
+            ));
+        }
+        out.push('\n');
+    }
+
     out.push_str("# Tool protocol\n\n");
     out.push_str(
         "Tool calls are executed exactly as written and their results are real. Follow these rules:\n\n\
@@ -289,6 +309,29 @@ mod tests {
         assert!(prompt.contains("No plan yet"));
         assert!(prompt.contains("ledger is empty"));
         assert!(prompt.contains("No tools are available"));
+    }
+
+    #[test]
+    fn installed_skills_are_advertised() {
+        let prompt = build(&PromptInputs {
+            purpose: Purpose::General,
+            workspace: ".",
+            data_dir: ".",
+            policy_summary: "policy",
+            tools: &[],
+            plan: &[],
+            claims: &[],
+            extra_instructions: "",
+            skills: &[crate::skills::SkillSummary {
+                name: "deploy".to_string(),
+                description: "ship safely".to_string(),
+                path: "skills/deploy/SKILL.md".to_string(),
+                bytes: 10,
+            }],
+            session_id: "s",
+        });
+        assert!(prompt.contains("# Skills"));
+        assert!(prompt.contains("`deploy` — ship safely"));
     }
 
     #[test]

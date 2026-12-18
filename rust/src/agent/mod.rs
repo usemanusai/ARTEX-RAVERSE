@@ -361,6 +361,7 @@ impl Harness {
             redactor: self.redactor.clone(),
             cancel: CancellationToken::new(),
             limits: ToolLimits::from_policy(&policy),
+            notifier: self.notifier.clone(),
         };
         self.tools.invoke(&context, name, input).await
     }
@@ -422,8 +423,11 @@ impl Harness {
         }
         let session = self.store.get_session(&session_id)?;
         let (purpose, provider) = self.session_context(&session)?;
-        let (trace_id, turn_span_id) = crate::otlp::OtlpExporter::new_ids();
-        let turn_started_ns = crate::otlp::epoch_ns();
+        let mut span_guard = TurnSpanGuard::new(
+            self.otlp.clone(),
+            purpose.id().to_string(),
+            session_id.clone(),
+        );
         // The policy engine carries the purpose because purpose profiles gate
         // capabilities. A session may select a purpose other than the process
         // default, so the engine is rebuilt for that purpose rather than
@@ -749,6 +753,7 @@ impl Harness {
                 redactor: self.redactor.clone(),
                 cancel: cancel.clone(),
                 limits: ToolLimits::from_policy(&policy),
+                notifier: self.notifier.clone(),
             };
             let remaining = (self.config.harness.max_tool_calls as u64).saturating_sub(tool_calls);
             let results = await_with_deadline(
@@ -758,8 +763,8 @@ impl Harness {
                     &events,
                     &cancel,
                     remaining,
-                    &trace_id,
-                    &turn_span_id,
+                    &span_guard.trace_id,
+                    &span_guard.span_id,
                 ),
                 deadline,
                 &cancel,
@@ -793,31 +798,7 @@ impl Harness {
             }
         }
 
-        if let Some(exporter) = &self.otlp {
-            exporter.record(crate::otlp::SpanRecord {
-                trace_id: trace_id.clone(),
-                span_id: turn_span_id.clone(),
-                parent_span_id: None,
-                name: "harness.turn".to_string(),
-                started_ns: turn_started_ns,
-                ended_ns: crate::otlp::epoch_ns(),
-                attributes: vec![
-                    ("session_id".to_string(), session_id.clone()),
-                    ("purpose".to_string(), purpose.id().to_string()),
-                    ("steps".to_string(), steps.to_string()),
-                    ("tool_calls".to_string(), tool_calls.to_string()),
-                    (
-                        "input_tokens".to_string(),
-                        total_usage.input_tokens.to_string(),
-                    ),
-                    (
-                        "output_tokens".to_string(),
-                        total_usage.output_tokens.to_string(),
-                    ),
-                ],
-                error: false,
-            });
-        }
+        span_guard.success(steps, tool_calls, &total_usage);
         events.emit(HarnessEvent::TurnCompleted {
             text: final_text.clone(),
             steps,
@@ -1010,6 +991,9 @@ impl Harness {
         if let Some(mcp) = &self.mcp {
             mcp.shutdown().await;
         }
+        if let Some(otlp) = &self.otlp {
+            otlp.shutdown().await;
+        }
     }
 
     /// Data directory containing artifacts and the audit key.
@@ -1030,6 +1014,74 @@ fn is_context_overflow(err: &HarnessError) -> bool {
         || message.contains("too many tokens")
         || message.contains("prompt is too long")
         || message.contains("context window")
+}
+
+/// Exports the turn's root span on success, or a failed root on early return.
+///
+/// Error paths return from many places in the loop; a guard guarantees the
+/// trace records the failure instead of leaving child spans without a parent.
+struct TurnSpanGuard {
+    exporter: Option<Arc<crate::otlp::OtlpExporter>>,
+    trace_id: String,
+    span_id: String,
+    started_ns: u128,
+    purpose: String,
+    session_id: String,
+    completed: bool,
+}
+
+impl TurnSpanGuard {
+    fn new(
+        exporter: Option<Arc<crate::otlp::OtlpExporter>>,
+        purpose: String,
+        session_id: String,
+    ) -> Self {
+        let (trace_id, span_id) = crate::otlp::OtlpExporter::new_ids();
+        TurnSpanGuard {
+            exporter,
+            trace_id,
+            span_id,
+            started_ns: crate::otlp::epoch_ns(),
+            purpose,
+            session_id,
+            completed: false,
+        }
+    }
+
+    fn success(&mut self, steps: u32, tool_calls: u64, usage: &Usage) {
+        self.record(false, steps, tool_calls, usage);
+        self.completed = true;
+    }
+
+    fn record(&self, error: bool, steps: u32, tool_calls: u64, usage: &Usage) {
+        if let Some(exporter) = &self.exporter {
+            exporter.record(crate::otlp::SpanRecord {
+                trace_id: self.trace_id.clone(),
+                span_id: self.span_id.clone(),
+                parent_span_id: None,
+                name: "harness.turn".to_string(),
+                started_ns: self.started_ns,
+                ended_ns: crate::otlp::epoch_ns(),
+                attributes: vec![
+                    ("session_id".to_string(), self.session_id.clone()),
+                    ("purpose".to_string(), self.purpose.clone()),
+                    ("steps".to_string(), steps.to_string()),
+                    ("tool_calls".to_string(), tool_calls.to_string()),
+                    ("input_tokens".to_string(), usage.input_tokens.to_string()),
+                    ("output_tokens".to_string(), usage.output_tokens.to_string()),
+                ],
+                error,
+            });
+        }
+    }
+}
+
+impl Drop for TurnSpanGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.record(true, 0, 0, &Usage::default());
+        }
+    }
 }
 
 /// Tool calls in a stored transcript that never received a result message.

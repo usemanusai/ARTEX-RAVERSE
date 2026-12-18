@@ -270,6 +270,7 @@ impl Cli {
             }
             Command::McpServe => {
                 let config = load_config(config_path)?;
+                crate::telemetry::init_stderr(&config)?;
                 let harness = Harness::build_with(config, ProviderMode::BestEffort).await?;
                 crate::mcp_server::serve_stdio(harness.clone()).await?;
                 harness.shutdown().await;
@@ -1025,11 +1026,29 @@ async fn chat(
         let _ = printer.await;
         match result {
             Ok(report) => {
+                harness
+                    .notify(
+                        "turn.completed",
+                        json!({
+                            "session_id": session.id,
+                            "steps": report.steps,
+                            "tool_calls": report.tool_calls,
+                        }),
+                    )
+                    .await;
                 if !report.text.is_empty() {
                     println!("{}", report.text);
                 }
             }
-            Err(err) => eprintln!("\nturn failed: {err}"),
+            Err(err) => {
+                harness
+                    .notify(
+                        "turn.failed",
+                        json!({"session_id": session.id, "error": err.to_string()}),
+                    )
+                    .await;
+                eprintln!("turn failed: {err}");
+            }
         }
     }
     println!("\nbye");

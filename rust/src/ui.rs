@@ -138,6 +138,10 @@ async function loadSessions() {
 }
 
 async function openSession(id) {
+  if (state.sending) {
+    setStatus('Finish or cancel the running turn before switching sessions.', true);
+    return;
+  }
   try {
     const data = await (await api('/v1/sessions/' + id)).json();
     state.session = data.session;
@@ -250,6 +254,11 @@ function handleFrame(frame, current) {
     setStatus('turn ' + payload.turn + ' running');
   } else if (type === 'turn_completed') {
     setStatus(`${payload.steps} steps · ${payload.tool_calls} tool calls`);
+    if (payload.text) {
+      const assistants = Array.from($('log').querySelectorAll('.msg.assistant'));
+      const hasText = assistants.some((node) => node.textContent.trim().length > 0);
+      if (!hasText) addBlock('assistant', payload.text);
+    }
   }
 }
 
