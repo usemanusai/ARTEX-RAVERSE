@@ -1,0 +1,77 @@
+[package]
+name = "artex-universal"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+description = "Domain-agnostic AI harness: typed tool execution, capability policy, evidence ledger, multi-provider streaming, MCP, and an HTTP API."
+repository = "https://github.com/usemanusai/artex-raverse"
+publish = false
+
+[lib]
+name = "artex_universal"
+path = "src/lib.rs"
+
+[[bin]]
+name = "artex"
+path = "src/main.rs"
+
+[[bin]]
+name = "mcp_echo"
+path = "src/bin/mcp_echo.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+axum = { version = "0.8.9", features = ["json", "macros"] }
+base64 = "0.23.1"
+bytes = "1.12.2"
+chrono = { version = "0.4.46", features = ["serde", "clock"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+dirs = "7.0.0"
+futures = "0.3.34"
+hmac = "0.13.0"
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = [
+  "rustls",
+  "http2",
+  "json",
+  "stream",
+  "charset",
+  "system-proxy",
+] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = [
+  "rt-multi-thread",
+  "macros",
+  "process",
+  "io-util",
+  "io-std",
+  "fs",
+  "net",
+  "time",
+  "sync",
+  "signal",
+] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json", "fmt"] }
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
+walkdir = "3.1.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
+http-body-util = "0.1.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
