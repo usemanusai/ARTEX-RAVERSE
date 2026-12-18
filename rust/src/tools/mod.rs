@@ -349,6 +349,18 @@ impl ToolContext {
         Ok(path)
     }
 
+    /// Deliver a notification without letting a slow webhook gate the turn.
+    fn notify_async(&self, event: &str, payload: Value) {
+        let Some(notifier) = &self.notifier else {
+            return;
+        };
+        let notifier = notifier.clone();
+        let event = event.to_string();
+        tokio::spawn(async move {
+            notifier.send(&event, payload).await;
+        });
+    }
+
     /// Apply the approval flow for one decision and audit the result.
     async fn gate(
         &self,
@@ -391,21 +403,17 @@ impl ToolContext {
                     created_at: Utc::now(),
                 };
                 self.audit(tool, capability, resource, "ask", &reason)?;
-                if let Some(notifier) = &self.notifier {
-                    notifier
-                        .send(
-                            "approval.requested",
-                            json!({
-                                "id": id,
-                                "session_id": self.session_id,
-                                "tool": tool,
-                                "capability": capability.as_str(),
-                                "resource": self.redactor.redact(resource),
-                                "reason": self.redactor.redact(&reason),
-                            }),
-                        )
-                        .await;
-                }
+                self.notify_async(
+                    "approval.requested",
+                    json!({
+                        "id": id,
+                        "session_id": self.session_id,
+                        "tool": tool,
+                        "capability": capability.as_str(),
+                        "resource": self.redactor.redact(resource),
+                        "reason": self.redactor.redact(&reason),
+                    }),
+                );
                 let outcome = match self.broker.request(request).await {
                     Ok(outcome) => outcome,
                     Err(err) => {
@@ -430,19 +438,15 @@ impl ToolContext {
                         }
                         telemetry::record_approval(true);
                         self.audit(tool, capability, resource, "allow", "operator approved")?;
-                        if let Some(notifier) = &self.notifier {
-                            notifier
-                                .send(
-                                    "approval.decided",
-                                    json!({
-                                        "id": id,
-                                        "session_id": self.session_id,
-                                        "tool": tool,
-                                        "decision": "approved",
-                                    }),
-                                )
-                                .await;
-                        }
+                        self.notify_async(
+                            "approval.decided",
+                            json!({
+                                "id": id,
+                                "session_id": self.session_id,
+                                "tool": tool,
+                                "decision": "approved",
+                            }),
+                        );
                         Ok(())
                     }
                     ApprovalOutcome::Denied { reason } => {
@@ -456,20 +460,16 @@ impl ToolContext {
                         telemetry::record_approval(false);
                         telemetry::record_denial();
                         self.audit(tool, capability, resource, "deny", &reason)?;
-                        if let Some(notifier) = &self.notifier {
-                            notifier
-                                .send(
-                                    "approval.decided",
-                                    json!({
-                                        "id": id,
-                                        "session_id": self.session_id,
-                                        "tool": tool,
-                                        "decision": "denied",
-                                        "reason": self.redactor.redact(&reason),
-                                    }),
-                                )
-                                .await;
-                        }
+                        self.notify_async(
+                            "approval.decided",
+                            json!({
+                                "id": id,
+                                "session_id": self.session_id,
+                                "tool": tool,
+                                "decision": "denied",
+                                "reason": self.redactor.redact(&reason),
+                            }),
+                        );
                         Err(HarnessError::PolicyDenied {
                             capability: capability.as_str().to_string(),
                             resource: resource.to_string(),
