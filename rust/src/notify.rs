@@ -39,8 +39,11 @@ impl Notifier {
         config: &NotifyConfig,
         client: reqwest::Client,
         redactor: std::sync::Arc<Redactor>,
-    ) -> Option<Self> {
-        let url = config.webhook_url.clone()?;
+    ) -> crate::error::Result<Option<Self>> {
+        let Some(url) = config.webhook_url.clone() else {
+            return Ok(None);
+        };
+        let headers = config.resolved_headers()?;
         let events: Vec<String> = if config.events.is_empty() {
             SUPPORTED_EVENTS
                 .iter()
@@ -55,16 +58,16 @@ impl Notifier {
                 .collect()
         };
         if events.is_empty() {
-            return None;
+            return Ok(None);
         }
-        Some(Notifier {
+        Ok(Some(Notifier {
             url,
-            headers: config.headers.clone(),
+            headers,
             events,
             timeout: Duration::from_secs(config.timeout_secs.max(1)),
             client,
             redactor,
-        })
+        }))
     }
 
     /// Whether this destination subscribed to an event.
