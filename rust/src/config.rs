@@ -581,6 +581,17 @@ pub struct NotifyConfig {
     pub timeout_secs: u64,
 }
 
+impl NotifyConfig {
+    /// Headers with `${VAR}` placeholders expanded from the environment.
+    pub fn resolved_headers(&self) -> Result<BTreeMap<String, String>> {
+        let mut resolved = BTreeMap::new();
+        for (name, value) in &self.headers {
+            resolved.insert(name.clone(), expand_env_placeholders(value)?);
+        }
+        Ok(resolved)
+    }
+}
+
 impl Default for NotifyConfig {
     fn default() -> Self {
         NotifyConfig {

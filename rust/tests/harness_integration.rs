@@ -572,7 +572,8 @@ async fn webhook_notifications_deliver_a_real_envelope() {
         reqwest::Client::new(),
         Arc::new(Redactor::new(&[]).expect("redactor")),
     )
-    .expect("notifier");
+    .expect("notifier")
+    .expect("notifier configured");
     assert!(notifier.subscribed("turn.completed"));
     assert!(!notifier.subscribed("turn.failed"));
     assert!(

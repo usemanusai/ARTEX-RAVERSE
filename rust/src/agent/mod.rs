@@ -203,7 +203,7 @@ impl Harness {
             config.skills.max_bundle_bytes,
         )?);
         let notifier =
-            crate::notify::Notifier::from_config(&config.notify, http.clone(), redactor.clone())
+            crate::notify::Notifier::from_config(&config.notify, http.clone(), redactor.clone())?
                 .map(Arc::new);
         let otlp = crate::otlp::start(
             config.telemetry.otlp_endpoint.clone(),

@@ -11,6 +11,16 @@ that architecture. This crate is an independent implementation: it does not
 compile or call Go code, and it does not attempt a line-for-line port. See
 [PARITY.md](PARITY.md) for the subsystem-by-subsystem accounting.
 
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Runtime objects, one turn step by step, invariants, data model, extension points |
+| [docs/api.md](docs/api.md) | Authentication, every endpoint, SSE event schema, approvals, reports, MCP over HTTP, UI |
+| [docs/configuration.md](docs/configuration.md) | Every configuration key, defaults, a complete example, policy/provider/MCP notes |
+| [docs/operations.md](docs/operations.md) | Build, first run, service unit, backup/restore, audit verification, troubleshooting, hardening |
+| [docs/tools.md](docs/tools.md) | Tool catalog with arguments, capabilities and enforcement notes |
+
 ## Why "universal"
 
 A harness becomes domain-specific when its scope model, egress rules, evidence
@@ -38,6 +48,8 @@ harness per domain.
 flowchart LR
   CLI[CLI] --> H[Harness loop]
   API[HTTP API] --> H
+  UI[Operator UI /ui] --> API
+  MCPC[MCP clients] --> MCPS[MCP server mode]
   H --> P[Provider registry]
   P --> O[OpenAI-compatible]
   P --> A[Anthropic]
@@ -54,6 +66,11 @@ flowchart LR
   H --> ST[(SQLite: sessions, messages, receipts, claims, approvals)]
   H --> CP[Compaction]
   CP --> P
+  H --> REP[Report engine]
+  H --> NT[Webhook notifier]
+  H --> OTLP[OTLP exporter]
+  REP --> API
+  REP --> CLI
 ```
 
 The loop: persist the request, request a completion, execute every tool call the
@@ -89,6 +106,25 @@ cargo run -- mcp-serve               # expose the harness as an MCP server over 
 
 `artex serve` prints a generated bearer token when none is configured. Pin one
 with `ARTEX_API_TOKEN` or `server.api_token_env`.
+
+### CLI
+
+| Command | Purpose |
+|---|---|
+| `serve [--bind]` | HTTP API, SSE turns, reports and `/ui` |
+| `run --prompt` | one turn, rendered or `--json` newline events |
+| `chat [--session]` | interactive turns with approval prompts and `/help` commands |
+| `sessions` | `list` stored sessions or `show` one |
+| `tools [--purpose]` | tool inventory |
+| `providers` | `list` configuration or `test` a real probe |
+| `doctor [--json]` | configuration, store, paths, keys and audit chain |
+| `audit` | `verify` the chain or `list` records |
+| `approvals` | `list` requests or `decide` one |
+| `report --session` | Markdown or JSON report |
+| `skills [--json]` | indexed `SKILL.md` bundles |
+| `mcp list` | connect configured MCP servers and inspect tools |
+| `mcp-serve` | expose this harness as an MCP server over stdio |
+| `config` | `show`, `init` or `path` configuration |
 
 ### API
 
@@ -195,7 +231,8 @@ provider call) or LLM-summary mode with automatic fallback.
 
 `artex config init` writes a complete annotated file. Secrets are never stored in
 it: providers name an environment variable, and `${VAR}` placeholders are
-expanded in provider and MCP headers at load time.
+expanded in provider, MCP and webhook headers at load time. Every key, default and a
+complete example are in [docs/configuration.md](docs/configuration.md).
 
 ## Non-goals
 

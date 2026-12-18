@@ -47,6 +47,11 @@ justify it, and every autonomous action passes through scope rules, approval gat
 > **Installing ARTEX for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
 > setup, the first login with the setup token, and fixes for the most common installation errors.
 
+> **Rust harness crate:** [`rust/`](rust/) is an independent, domain-agnostic implementation of the
+> same harness architecture (purpose profiles, capability policy, ledger, audit chain, reports,
+> skills, MCP both directions, operator UI). It does not compile Go code and does not claim a
+> line-for-line port; see [rust/README.md](rust/README.md) and [rust/PARITY.md](rust/PARITY.md).
+
 ## Quick start
 
 ```bash
