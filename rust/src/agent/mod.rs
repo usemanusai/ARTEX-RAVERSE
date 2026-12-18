@@ -377,14 +377,38 @@ impl Harness {
         }
 
         let user_message = Message::user(input.clone());
-        self.store
-            .append_message(&session_id, &user_message, Usage::default())?;
         let mut history: Vec<Message> = self
             .store
             .messages(&session_id)?
             .into_iter()
             .map(|stored| stored.message)
             .collect();
+        for (call_id, tool_name) in pending_tool_calls(&history) {
+            let message = Message::tool_result(
+                call_id.clone(),
+                format!(
+                    "interrupted: the `{}` call started but no result was recorded, so its effect is unknown. Do not assume it succeeded; verify the target before relying on it.",
+                    tool_name
+                ),
+                true,
+            );
+            self.store
+                .append_message(&session_id, &message, Usage::default())?;
+            history.push(message);
+            self.store.append_audit(
+                &self.audit_key,
+                Some(&session_id),
+                "harness",
+                "turn.reconcile",
+                "harness",
+                &call_id,
+                "allow",
+                "reconciled a tool call left without a result",
+            )?;
+        }
+        self.store
+            .append_message(&session_id, &user_message, Usage::default())?;
+        history.push(user_message);
 
         let max_steps = self
             .config
@@ -467,15 +491,20 @@ impl Harness {
                 )
             {
                 let previous = history.clone();
-                let outcome = compaction::compact(
-                    &self.config.compaction,
-                    Some(provider.clone()),
-                    &history,
-                    provider.context_window(),
-                    provider.max_output_tokens(),
-                    cancel.clone(),
+                let outcome = await_with_deadline(
+                    compaction::compact(
+                        &self.config.compaction,
+                        Some(provider.clone()),
+                        &history,
+                        provider.context_window(),
+                        provider.max_output_tokens(),
+                        cancel.clone(),
+                    ),
+                    deadline,
+                    &cancel,
+                    "compacting the transcript",
                 )
-                .await?;
+                .await??;
                 if outcome.digest.is_some() {
                     history = outcome.messages.clone();
                     compactions += 1;
@@ -531,7 +560,13 @@ impl Harness {
                 })
                 .unwrap_or_else(|| purpose.profile().temperature);
             let completion_request = CompletionRequest {
-                model: self.config.effective_model()?,
+                model: self
+                    .config
+                    .harness
+                    .model
+                    .clone()
+                    .filter(|model| !model.trim().is_empty())
+                    .unwrap_or_else(|| provider.model().to_string()),
                 system: system.clone(),
                 messages: history.clone(),
                 tools: definitions.clone(),
@@ -561,13 +596,17 @@ impl Harness {
                     }
                 }
             });
-            let response = provider
-                .complete(
+            let response = await_with_deadline(
+                provider.complete(
                     completion_request,
                     cancel.clone(),
                     StreamSink::channel(provider_tx),
-                )
-                .await;
+                ),
+                deadline,
+                &cancel,
+                "waiting for a provider completion",
+            )
+            .await?;
             let _ = forward.await;
 
             let response = match response {
@@ -618,11 +657,17 @@ impl Harness {
                 cancel: cancel.clone(),
                 limits: ToolLimits::from_policy(&policy),
             };
-            let results = self
-                .execute_calls(&context, &calls, &events, &cancel)
-                .await?;
+            let remaining = (self.config.harness.max_tool_calls as u64).saturating_sub(tool_calls);
+            let results = await_with_deadline(
+                self.execute_calls(&context, &calls, &events, &cancel, remaining),
+                deadline,
+                &cancel,
+                "executing tool calls",
+            )
+            .await??;
+            let executed = calls.len().min(remaining as usize);
+            tool_calls += executed as u64;
             for (index, (call_id, tool_name, _)) in calls.iter().enumerate() {
-                tool_calls += 1;
                 let outcome = &results[index];
                 let message = Message::tool_result(
                     call_id.clone(),
@@ -685,12 +730,28 @@ impl Harness {
         calls: &[(String, String, Value)],
         events: &EventSink,
         cancel: &CancellationToken,
+        budget: u64,
     ) -> Result<Vec<ToolOutcome>> {
         let concurrency = self.config.harness.tool_concurrency.max(1);
         let semaphore = Arc::new(Semaphore::new(concurrency));
         let mut futures: Vec<futures::future::BoxFuture<'_, (usize, ToolOutcome, u64)>> =
             Vec::with_capacity(calls.len());
         for (index, (call_id, name, input)) in calls.iter().enumerate() {
+            if index as u64 >= budget {
+                let name = name.clone();
+                futures.push(Box::pin(async move {
+                    (
+                        index,
+                        ToolOutcome::err(format!(
+                            "budget_exhausted: only {} tool calls remained in the turn budget, so `{}` did not run",
+                            budget,
+                            name
+                        )),
+                        0,
+                    )
+                }));
+                continue;
+            }
             let context = context.clone();
             let cancel = cancel.clone();
             let events = events.clone();
@@ -823,6 +884,56 @@ fn is_context_overflow(err: &HarnessError) -> bool {
         || message.contains("too many tokens")
         || message.contains("prompt is too long")
         || message.contains("context window")
+}
+
+/// Tool calls in a stored transcript that never received a result message.
+///
+/// A batch commits its assistant message before execution and its results
+/// afterwards; a process stop in between leaves calls that hosted providers
+/// reject on the next turn. They are answered with an explicit interrupted
+/// result rather than silently retried.
+fn pending_tool_calls(history: &[Message]) -> Vec<(String, String)> {
+    let mut answered: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for message in history {
+        for block in &message.blocks {
+            if let ContentBlock::ToolResult { tool_use_id, .. } = block {
+                answered.insert(tool_use_id.clone());
+            }
+        }
+    }
+    let mut pending = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for message in history {
+        for (id, name, _) in message.tool_uses() {
+            if !answered.contains(id) && seen.insert(id.to_string()) {
+                pending.push((id.to_string(), name.to_string()));
+            }
+        }
+    }
+    pending
+}
+
+/// Await one step of the turn under both cancellation and the wall deadline.
+async fn await_with_deadline<F, T>(
+    future: F,
+    deadline: Instant,
+    cancel: &CancellationToken,
+    what: &str,
+) -> Result<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    let until = tokio::time::Instant::from_std(deadline);
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(HarnessError::Cancelled {
+            reason: "turn cancelled".to_string(),
+        }),
+        _ = tokio::time::sleep_until(until) => Err(HarnessError::Budget {
+            budget: format!("wall-clock budget exhausted while {what}"),
+        }),
+        value = future => Ok(value),
+    }
 }
 
 fn summarize(text: &str, limit: usize) -> String {

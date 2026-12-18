@@ -5,10 +5,13 @@
 //! atomic: content goes to a temporary file in the destination directory and is
 //! renamed over the target, so a crash cannot leave a half-written file.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
 use walkdir::WalkDir;
 
 use crate::audit::sha256_hex;
@@ -212,6 +215,8 @@ impl Tool for FsWrite {
         }
         let resolved = ctx.authorize_path("fs.write", &requested, true).await?;
         let target = resolved.absolute.clone();
+        let guard = path_lock(&target).lock_owned().await;
+        let _guard = guard;
         if let Some(parent) = target.parent() {
             if create_dirs {
                 tokio::fs::create_dir_all(parent)
@@ -285,6 +290,19 @@ impl Tool for FsWrite {
     }
 }
 
+/// One mutex per canonical target path, so concurrent writes to the same file
+/// cannot read the same original bytes and overwrite each other's update.
+fn path_lock(path: &Path) -> Arc<AsyncMutex<()>> {
+    static LOCKS: std::sync::OnceLock<Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks.lock().expect("path lock table poisoned");
+    locks
+        .entry(path.to_path_buf())
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
+}
+
 async fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
     let parent = target
         .parent()
@@ -308,6 +326,16 @@ async fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
         file.sync_all()
             .await
             .map_err(|err| HarnessError::io(format!("sync {}", temporary.display()), err))?;
+    }
+    // Replacement must not silently widen or narrow the mode of an existing
+    // target: an executable script keeps its bits and a 0600 credential file
+    // does not become 0644 under the default umask.
+    if let Ok(metadata) = std::fs::metadata(target) {
+        tokio::fs::set_permissions(&temporary, metadata.permissions())
+            .await
+            .map_err(|err| {
+                HarnessError::io(format!("preserve permissions of {}", target.display()), err)
+            })?;
     }
     if let Err(err) = tokio::fs::rename(&temporary, target).await {
         let _ = tokio::fs::remove_file(&temporary).await;
@@ -545,6 +573,7 @@ impl Tool for FsSearch {
             });
         }
         let root_for_task = root.clone();
+        let policy = ctx.policy.clone();
         let search = tokio::task::spawn_blocking(move || {
             search_files(
                 &root_for_task,
@@ -552,6 +581,7 @@ impl Tool for FsSearch {
                 include.as_ref(),
                 context_lines,
                 max_results,
+                &policy,
             )
         })
         .await
@@ -579,6 +609,7 @@ fn search_files(
     include: Option<&GlobMatcher>,
     context_lines: usize,
     max_results: usize,
+    policy: &crate::policy::PolicyEngine,
 ) -> Result<(Vec<Value>, bool)> {
     let mut matches = Vec::new();
     let mut truncated = false;
@@ -607,6 +638,13 @@ fn search_files(
         if matches.len() >= max_results {
             truncated = true;
             break;
+        }
+        let allowed = policy
+            .resolve_path(&path.to_string_lossy(), false)
+            .map(|resolved| resolved.sensitive.is_none())
+            .unwrap_or(false);
+        if !allowed {
+            continue;
         }
         let relative = path
             .strip_prefix(root)
@@ -722,6 +760,32 @@ mod tests {
             redactor: Arc::new(Redactor::new(&[]).expect("redactor")),
             cancel: CancellationToken::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn search_never_reads_sensitive_files() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(
+            dir.path().join(".env"),
+            "TOKEN=needle
+",
+        )
+        .expect("env");
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            "needle in notes
+",
+        )
+        .expect("notes");
+        let ctx = context(dir.path());
+        let outcome = FsSearch
+            .invoke(&ctx, json!({"pattern": "needle"}))
+            .await
+            .expect("search");
+        assert!(!outcome.is_error);
+        assert!(outcome.content.contains("notes.txt"));
+        assert!(!outcome.content.contains(".env"));
+        assert!(!outcome.content.contains("TOKEN="));
     }
 
     #[tokio::test]

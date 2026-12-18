@@ -74,7 +74,10 @@ impl OpenAiProvider {
         let mut builder = self
             .http
             .post(self.endpoint())
-            .header(reqwest::header::CONTENT_TYPE, "application/json");
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .timeout(std::time::Duration::from_secs(
+                self.config.timeout_secs.max(1),
+            ));
         if let Some(value) = bearer_value(&self.api_key) {
             builder = builder.header(reqwest::header::AUTHORIZATION, value);
         }
@@ -85,9 +88,13 @@ impl OpenAiProvider {
     }
 
     fn build_body(&self, request: &CompletionRequest) -> Value {
+        let names = super::ToolNameMap::build(&request.tools);
         let mut body = Map::new();
         body.insert("model".to_string(), json!(request.model));
-        body.insert("messages".to_string(), json!(self.build_messages(request)));
+        body.insert(
+            "messages".to_string(),
+            json!(self.build_messages(request, &names)),
+        );
         body.insert("max_tokens".to_string(), json!(request.max_output_tokens));
         body.insert("stream".to_string(), json!(request.stream));
         if request.stream {
@@ -107,7 +114,7 @@ impl OpenAiProvider {
                     json!({
                         "type": "function",
                         "function": {
-                            "name": tool.name,
+                            "name": names.wire(&tool.name),
                             "description": tool.description,
                             "parameters": tool.input_schema,
                         }
@@ -123,7 +130,7 @@ impl OpenAiProvider {
                     ToolChoice::None => json!("none"),
                     ToolChoice::Tool(name) => json!({
                         "type": "function",
-                        "function": {"name": name}
+                        "function": {"name": names.wire(name)}
                     }),
                 },
             );
@@ -133,7 +140,11 @@ impl OpenAiProvider {
         Value::Object(body)
     }
 
-    fn build_messages(&self, request: &CompletionRequest) -> Vec<Value> {
+    fn build_messages(
+        &self,
+        request: &CompletionRequest,
+        names: &super::ToolNameMap,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
         if !request.system.trim().is_empty() {
             out.push(json!({"role": "system", "content": request.system}));
@@ -169,7 +180,7 @@ impl OpenAiProvider {
                                 "id": id,
                                 "type": "function",
                                 "function": {
-                                    "name": name,
+                                    "name": names.wire(name),
                                     "arguments": serde_json::to_string(input)
                                         .unwrap_or_else(|_| "{}".to_string()),
                                 }
@@ -259,6 +270,7 @@ impl Provider for OpenAiProvider {
         sink: StreamSink,
     ) -> Result<CompletionResponse> {
         let started = std::time::Instant::now();
+        let names = super::ToolNameMap::build(&request.tools);
         let body = self.build_body(&request);
         let provider = self.name.clone();
         let response = send_with_retry(
@@ -274,7 +286,11 @@ impl Provider for OpenAiProvider {
             self.consume_stream(response, &cancel, &sink).await
         } else {
             self.consume_json(response).await
-        };
+        }
+        .map(|mut completion| {
+            super::remap_tool_names(&mut completion.blocks, &names);
+            completion
+        });
         telemetry::record_provider_call(
             &self.name,
             request.model.as_str(),
@@ -822,7 +838,7 @@ mod tests {
         let temperature = body["temperature"].as_f64().expect("temperature");
         assert!((temperature - 0.1).abs() < 1e-6);
         assert_eq!(body["tool_choice"], "auto");
-        assert_eq!(body["tools"][0]["function"]["name"], "fs.read");
+        assert_eq!(body["tools"][0]["function"]["name"], "fs_read");
         assert_eq!(body["stream_options"]["include_usage"], true);
         let messages = body["messages"].as_array().expect("messages");
         assert_eq!(messages[0]["role"], "system");

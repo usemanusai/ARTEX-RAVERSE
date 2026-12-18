@@ -194,10 +194,8 @@ impl Tool for ShellExec {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Some(cwd) = &cwd_path {
-            command_builder.current_dir(cwd);
-        }
+            .kill_on_drop(true)
+            .current_dir(cwd_path.unwrap_or_else(|| ctx.workspace().to_path_buf()));
 
         let started = std::time::Instant::now();
         let mut child = command_builder.spawn().map_err(|err| HarnessError::Tool {

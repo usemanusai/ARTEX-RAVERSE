@@ -487,7 +487,7 @@ impl PolicyEngine {
         if !self.config.allow_exec {
             return Decision::Deny("process execution is disabled by policy".to_string());
         }
-        if !self.purpose.profile().allow_exec && !self.config.allow_exec {
+        if !self.purpose.profile().allow_exec {
             return Decision::Deny(format!(
                 "purpose `{}` does not permit process execution",
                 self.purpose.id()
@@ -576,6 +576,14 @@ impl PolicyEngine {
         } else {
             Decision::Deny("memory writes are disabled by policy".to_string())
         }
+    }
+
+    /// Decide whether an operation that can destroy state may proceed.
+    pub fn authorize_destructive(&self) -> Decision {
+        self.gate(
+            "the operation can destroy remote state and requires approval".to_string(),
+            Capability::Destructive,
+        )
     }
 
     /// Apply the configured approval mode to a gated action.
@@ -848,6 +856,24 @@ mod tests {
         )
         .expect("engine");
         (dir, engine)
+    }
+
+    #[test]
+    fn research_profile_denies_execution_even_when_enabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let redactor = Arc::new(Redactor::new(&[]).expect("redactor"));
+        let engine = PolicyEngine::new(
+            PolicyConfig::default(),
+            dir.path().to_path_buf(),
+            Purpose::Research,
+            redactor,
+        )
+        .expect("engine");
+        assert!(
+            engine
+                .authorize_command("cargo", &["test".to_string()], false)
+                .is_denied()
+        );
     }
 
     #[test]

@@ -167,6 +167,13 @@ pub struct ToolContext {
     pub limits: ToolLimits,
 }
 
+/// A URL that passed egress policy, with every address that was checked.
+#[derive(Debug, Clone)]
+pub struct AuthorizedUrl {
+    pub url: url::Url,
+    pub addresses: Vec<std::net::IpAddr>,
+}
+
 impl ToolContext {
     /// Workspace root.
     pub fn workspace(&self) -> &std::path::Path {
@@ -244,7 +251,11 @@ impl ToolContext {
     }
 
     /// Obtain permission to request a URL, including a resolved-address check.
-    pub async fn authorize_url(&self, tool: &str, raw: &str) -> Result<url::Url> {
+    ///
+    /// The addresses that were checked are returned so the caller can pin the
+    /// connection to them; the policy decision must not be based on one DNS
+    /// answer that a second lookup can contradict.
+    pub async fn authorize_url(&self, tool: &str, raw: &str) -> Result<AuthorizedUrl> {
         let parsed = url::Url::parse(raw)
             .map_err(|err| HarnessError::invalid("url", format!("`{raw}` is not a URL: {err}")))?;
         if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -257,6 +268,7 @@ impl ToolContext {
         let decision = self.policy.authorize_url(&parsed);
         self.gate(tool, Capability::NetEgress, parsed.as_str(), decision)
             .await?;
+        let mut checked: Vec<std::net::IpAddr> = Vec::new();
         if !self.policy.config().allow_private_networks
             && let Some(host) = parsed.host_str()
             && host.parse::<std::net::IpAddr>().is_err()
@@ -276,6 +288,7 @@ impl ToolContext {
                     let decision = self.policy.authorize_resolved(&parsed, &ips);
                     self.gate(tool, Capability::NetEgress, parsed.as_str(), decision)
                         .await?;
+                    checked = ips;
                 }
                 Ok(Err(err)) => {
                     return Err(HarnessError::invalid(
@@ -291,7 +304,20 @@ impl ToolContext {
                 }
             }
         }
-        Ok(parsed)
+        Ok(AuthorizedUrl {
+            url: parsed,
+            addresses: checked,
+        })
+    }
+
+    /// Obtain permission for an operation that can destroy remote state.
+    ///
+    /// A remote tool that declares destructive capability is not authorized by
+    /// reaching its transport: the approval decision applies to the action.
+    pub async fn authorize_destructive(&self, tool: &str, resource: &str) -> Result<()> {
+        let decision = self.policy.authorize_destructive();
+        self.gate(tool, Capability::Destructive, resource, decision)
+            .await
     }
 
     /// Obtain permission to write to the session ledger.

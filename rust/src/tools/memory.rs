@@ -283,7 +283,9 @@ impl Tool for ClaimUpdate {
         let status = claim_status(&input)?;
         let reason = input.get("reason").and_then(Value::as_str).unwrap_or("");
         ctx.authorize_memory("claim.update", claim_id).await?;
-        let claim = ctx.store.set_claim_status(claim_id, status, reason)?;
+        let claim = ctx
+            .store
+            .set_claim_status(claim_id, &ctx.session_id, status, reason)?;
         Ok(ToolOutcome::ok_with(
             serde_json::to_string_pretty(&json!({
                 "id": claim.id,

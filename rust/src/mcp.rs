@@ -662,6 +662,15 @@ impl Tool for McpTool {
                     .await?;
             }
         }
+        if self
+            .spec
+            .capabilities
+            .contains(&crate::policy::Capability::Destructive)
+        {
+            let detail: String = input.to_string().chars().take(400).collect();
+            ctx.authorize_destructive(&self.spec.name, &format!("{} {}", self.remote_name, detail))
+                .await?;
+        }
         let (content, is_error) = self
             .client
             .call_tool(&self.remote_name, input)

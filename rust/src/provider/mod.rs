@@ -63,6 +63,80 @@ impl ToolDefinition {
     }
 }
 
+/// Reversible mapping between registry tool names and provider-safe wire names.
+///
+/// Hosted providers accept only letters, digits, `_` and `-` in function and
+/// tool names, while this registry deliberately uses dotted names such as
+/// `fs.read`. The map sanitizes each declared tool once per request and maps
+/// the name a model returns back to its registry identity.
+#[derive(Debug, Clone, Default)]
+pub struct ToolNameMap {
+    forward: std::collections::HashMap<String, String>,
+    reverse: std::collections::HashMap<String, String>,
+}
+
+impl ToolNameMap {
+    /// Build a collision-free mapping for the tools of one request.
+    pub fn build(tools: &[ToolDefinition]) -> Self {
+        let mut forward = std::collections::HashMap::new();
+        let mut reverse = std::collections::HashMap::new();
+        for tool in tools {
+            let base = sanitize_tool_name(&tool.name);
+            let mut candidate = base.clone();
+            let mut suffix = 2usize;
+            while reverse.contains_key(&candidate) && reverse[&candidate] != tool.name {
+                candidate = format!("{}_{}", base, suffix);
+                suffix += 1;
+            }
+            forward.insert(tool.name.clone(), candidate.clone());
+            reverse.insert(candidate, tool.name.clone());
+        }
+        ToolNameMap { forward, reverse }
+    }
+
+    /// The name to send to the provider for a registry tool.
+    pub fn wire(&self, name: &str) -> String {
+        self.forward
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| sanitize_tool_name(name))
+    }
+
+    /// The registry tool for a name the provider returned.
+    pub fn original(&self, name: &str) -> String {
+        self.reverse
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string())
+    }
+}
+
+/// Reduce a tool name to the provider-safe character set and length.
+fn sanitize_tool_name(name: &str) -> String {
+    let mapped: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = mapped.trim_matches('_');
+    let candidate = if trimmed.is_empty() { "tool" } else { trimmed };
+    candidate.chars().take(64).collect()
+}
+
+/// Rewrite provider wire names in a parsed response back to registry names.
+pub fn remap_tool_names(blocks: &mut [ContentBlock], names: &ToolNameMap) {
+    for block in blocks {
+        if let ContentBlock::ToolUse { name, .. } = block {
+            *name = names.original(name);
+        }
+    }
+}
+
 /// How the model should use tools on this turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolChoice {
@@ -610,6 +684,51 @@ mod tests {
             input_schema: serde_json::json!({"type": "object"}),
         };
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn wire_names_are_provider_safe_and_reversible() {
+        let tools = vec![
+            ToolDefinition {
+                name: "fs.read".to_string(),
+                description: "read".to_string(),
+                input_schema: serde_json::json!({"type": "object"}),
+            },
+            ToolDefinition {
+                name: "shell.exec".to_string(),
+                description: "exec".to_string(),
+                input_schema: serde_json::json!({"type": "object"}),
+            },
+            ToolDefinition {
+                name: "mcp:server/tool name".to_string(),
+                description: "remote".to_string(),
+                input_schema: serde_json::json!({"type": "object"}),
+            },
+        ];
+        let names = ToolNameMap::build(&tools);
+        assert_eq!(names.wire("fs.read"), "fs_read");
+        assert_eq!(names.wire("shell.exec"), "shell_exec");
+        let remote = names.wire("mcp:server/tool name");
+        assert!(
+            remote
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        );
+        assert!(remote.chars().count() <= 64);
+        assert_eq!(names.original("fs_read"), "fs.read");
+        assert_eq!(names.original("shell_exec"), "shell.exec");
+        assert_eq!(names.original(&remote), "mcp:server/tool name");
+
+        let mut blocks = vec![crate::model::ContentBlock::ToolUse {
+            id: "call_1".to_string(),
+            name: "fs_read".to_string(),
+            input: serde_json::json!({"path": "a"}),
+        }];
+        remap_tool_names(&mut blocks, &names);
+        assert!(matches!(
+            &blocks[0],
+            crate::model::ContentBlock::ToolUse { name, .. } if name == "fs.read"
+        ));
     }
 
     #[test]

@@ -68,6 +68,38 @@ pub struct HttpRequest {
     client: reqwest::Client,
 }
 
+/// A client that dials only the addresses the egress check approved.
+///
+/// Reusing the shared client would let a second, independent DNS lookup choose
+/// a different address for the same hostname (DNS rebinding). The URL and Host
+/// header stay unchanged, so TLS verification still uses the hostname.
+fn pinned_client(
+    base: &reqwest::Client,
+    url: &url::Url,
+    addresses: &[std::net::IpAddr],
+) -> Result<reqwest::Client> {
+    if addresses.is_empty() {
+        return Ok(base.clone());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| HarnessError::invalid("url", "URL has no host"))?;
+    let port = url.port_or_known_default().unwrap_or(443);
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .tcp_keepalive(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!("artex-universal/{}", env!("CARGO_PKG_VERSION")));
+    for address in addresses {
+        builder = builder.resolve(host, std::net::SocketAddr::new(*address, port));
+    }
+    builder
+        .build()
+        .map_err(|err| HarnessError::config("http client", err.to_string()))
+}
+
 impl HttpRequest {
     /// Build the tool around the shared client.
     pub fn new(client: reqwest::Client) -> Self {
@@ -87,7 +119,8 @@ impl Tool for HttpRequest {
             .get("url")
             .and_then(Value::as_str)
             .ok_or_else(|| HarnessError::invalid("url", "`url` is required"))?;
-        let url = ctx.authorize_url("http.request", raw_url).await?;
+        let authorized = ctx.authorize_url("http.request", raw_url).await?;
+        let url = authorized.url;
         let method_name = input
             .get("method")
             .and_then(Value::as_str)
@@ -113,8 +146,8 @@ impl Tool for HttpRequest {
             .unwrap_or(1024 * 1024)
             .clamp(1, 8 * 1024 * 1024) as usize;
 
-        let mut builder = self
-            .client
+        let client = pinned_client(&self.client, &url, &authorized.addresses)?;
+        let mut builder = client
             .request(method.clone(), url.clone())
             .timeout(Duration::from_secs(timeout_secs));
         if let Some(headers) = input.get("headers").and_then(Value::as_object) {

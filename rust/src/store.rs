@@ -1099,6 +1099,7 @@ impl Store {
     pub fn set_claim_status(
         &self,
         claim_id: &str,
+        session_id: &str,
         status: ClaimStatus,
         reason: &str,
     ) -> Result<Claim> {
@@ -1106,8 +1107,8 @@ impl Store {
             let mut claim: Claim = conn
                 .query_row(
                     "SELECT id, session_id, statement, kind, confidence, status, source, fingerprint, created_at, updated_at \
-                     FROM claims WHERE id = ?1",
-                    params![claim_id],
+                     FROM claims WHERE id = ?1 AND session_id = ?2",
+                    params![claim_id, session_id],
                     row_to_claim,
                 )
                 .optional()
@@ -1123,8 +1124,8 @@ impl Store {
             };
             let now = Utc::now();
             conn.execute(
-                "UPDATE claims SET status = ?2, source = ?3, updated_at = ?4 WHERE id = ?1",
-                params![claim_id, status.as_str(), source, iso(now)],
+                "UPDATE claims SET status = ?3, source = ?4, updated_at = ?5 WHERE id = ?1 AND session_id = ?2",
+                params![claim_id, session_id, status.as_str(), source, iso(now)],
             )
             .map_err(|err| HarnessError::store("set_claim_status update", err.to_string()))?;
             claim.status = status;
@@ -1278,14 +1279,15 @@ impl Store {
     pub fn update_task(
         &self,
         task_id: &str,
+        session_id: &str,
         status: Option<TaskStatus>,
         notes: Option<&str>,
     ) -> Result<TaskItem> {
         self.with_conn(|conn| {
             let mut task: TaskItem = conn
                 .query_row(
-                    "SELECT id, session_id, seq, title, status, notes, created_at, updated_at FROM tasks WHERE id = ?1",
-                    params![task_id],
+                    "SELECT id, session_id, seq, title, status, notes, created_at, updated_at FROM tasks WHERE id = ?1 AND session_id = ?2",
+                    params![task_id, session_id],
                     row_to_task,
                 )
                 .optional()
@@ -1302,9 +1304,10 @@ impl Store {
             }
             task.updated_at = Utc::now();
             conn.execute(
-                "UPDATE tasks SET status = ?2, notes = ?3, updated_at = ?4 WHERE id = ?1",
+                "UPDATE tasks SET status = ?3, notes = ?4, updated_at = ?5 WHERE id = ?1 AND session_id = ?2",
                 params![
                     task_id,
+                    session_id,
                     task.status.as_str(),
                     task.notes,
                     iso(task.updated_at)
@@ -1996,7 +1999,12 @@ mod tests {
         assert_eq!(loaded.len(), 1);
 
         let updated = store
-            .set_claim_status(&claim.id, ClaimStatus::Confirmed, "verified twice")
+            .set_claim_status(
+                &claim.id,
+                &session.id,
+                ClaimStatus::Confirmed,
+                "verified twice",
+            )
             .expect("status");
         assert_eq!(updated.status, ClaimStatus::Confirmed);
         assert!(updated.source.contains("verified twice"));
@@ -2017,7 +2025,7 @@ mod tests {
             .expect("task");
         assert_eq!((a.seq, b.seq), (1, 2));
         store
-            .update_task(&a.id, Some(TaskStatus::Done), Some("finished"))
+            .update_task(&a.id, &session.id, Some(TaskStatus::Done), Some("finished"))
             .expect("update");
         let tasks = store.list_tasks(&session.id).expect("tasks");
         assert_eq!(tasks[0].status, TaskStatus::Done);

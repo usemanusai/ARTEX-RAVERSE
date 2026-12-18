@@ -203,7 +203,28 @@ pub fn build_digest(dropped: &[Message]) -> String {
         }
     }
     if out.len() > 12_000 {
-        out.truncate(12_000);
+        // Truncate at a verified UTF-8 boundary: a fixed byte index can fall
+        // inside a multibyte character and panic while rendering a digest.
+        let cut = out
+            .as_bytes()
+            .iter()
+            .take(12_000)
+            .rposition(|byte| byte & 0b1100_0000 != 0b1000_0000)
+            .map(|index| {
+                let lead = out.as_bytes()[index];
+                let width = if lead & 0b1111_1000 == 0b1111_0000 {
+                    4
+                } else if lead & 0b1110_0000 == 0b1100_0000 {
+                    3
+                } else if lead & 0b1100_0000 == 0b1000_0000 {
+                    2
+                } else {
+                    1
+                };
+                (index + width).min(out.len())
+            })
+            .unwrap_or(0);
+        out.truncate(cut);
         out.push_str("\n[digest truncated]\n");
     }
     out

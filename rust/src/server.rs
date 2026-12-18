@@ -420,6 +420,7 @@ async fn post_message(
         approvals: state.approvals.clone(),
         events: approval_sink,
         timeout: state.approval_timeout,
+        store: state.harness.store().clone(),
     });
     let harness = state.harness.clone();
     let cancellations = state.cancellations.clone();
@@ -453,8 +454,38 @@ async fn drive_turn(
     approvals: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalOutcome>>>>,
 ) {
     let session_id = request.session_id.clone();
-    if let Err(err) = harness.run_turn(request).await {
-        tracing::warn!(session = session_id, error = %err, "turn failed");
+    let cancel = request.cancel.clone();
+    let limit = Duration::from_secs(
+        harness
+            .config()
+            .harness
+            .max_wall_seconds
+            .min(harness.config().server.turn_timeout_secs)
+            .max(1),
+    );
+    let mut turn = tokio::spawn(harness.run_turn(request));
+    match tokio::time::timeout(limit, &mut turn).await {
+        Ok(Ok(Ok(_))) => {}
+        Ok(Ok(Err(err))) => {
+            tracing::warn!(session = session_id, error = %err, "turn failed");
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(session = session_id, error = %err, "turn task failed");
+        }
+        Err(_) => {
+            tracing::warn!(
+                session = session_id,
+                "turn exceeded the server timeout of {}s; cancelling",
+                limit.as_secs()
+            );
+            cancel.cancel();
+            if tokio::time::timeout(Duration::from_secs(30), &mut turn)
+                .await
+                .is_err()
+            {
+                turn.abort();
+            }
+        }
     }
     cancellations.lock().await.remove(&session_id);
     approvals
@@ -714,6 +745,7 @@ struct ServerBroker {
     approvals: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalOutcome>>>>,
     events: EventSink,
     timeout: Duration,
+    store: crate::store::Store,
 }
 
 #[async_trait]
@@ -731,21 +763,54 @@ impl ApprovalBroker for ServerBroker {
             resource: request.resource.clone(),
             reason: request.reason.clone(),
         });
-        match tokio::time::timeout(self.timeout, receiver).await {
-            Ok(Ok(outcome)) => Ok(outcome),
-            Ok(Err(_)) => {
-                self.approvals.lock().await.remove(&request.id);
-                Ok(ApprovalOutcome::Denied {
-                    reason: "approval channel closed before a decision".to_string(),
-                })
+        // A decision may arrive through the HTTP endpoint (oneshot) or be
+        // recorded by another process such as `artex approvals decide` (SQLite).
+        // Waiting only on the channel would leave the tool blocked although the
+        // durable approval already says approved.
+        let id = request.id.clone();
+        let store = self.store.clone();
+        let durable = async move {
+            loop {
+                if let Ok(record) = store.get_approval(&id) {
+                    match record.status {
+                        crate::store::ApprovalStatus::Approved => {
+                            return ApprovalOutcome::Approved;
+                        }
+                        crate::store::ApprovalStatus::Denied
+                        | crate::store::ApprovalStatus::Expired => {
+                            return ApprovalOutcome::Denied {
+                                reason: if record.decided_reason.is_empty() {
+                                    format!("approval {}", record.status.as_str())
+                                } else {
+                                    record.decided_reason
+                                },
+                            };
+                        }
+                        crate::store::ApprovalStatus::Pending => {}
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            Err(_) => {
-                self.approvals.lock().await.remove(&request.id);
-                Ok(ApprovalOutcome::Denied {
-                    reason: format!("no decision within {} seconds", self.timeout.as_secs()),
-                })
+        };
+        let outcome = tokio::time::timeout(self.timeout, async {
+            tokio::select! {
+                result = receiver => match result {
+                    Ok(outcome) => outcome,
+                    Err(_) => ApprovalOutcome::Denied {
+                        reason: "approval channel closed before a decision".to_string(),
+                    },
+                },
+                outcome = durable => outcome,
             }
-        }
+        })
+        .await;
+        self.approvals.lock().await.remove(&request.id);
+        Ok(match outcome {
+            Ok(outcome) => outcome,
+            Err(_) => ApprovalOutcome::Denied {
+                reason: format!("no decision within {} seconds", self.timeout.as_secs()),
+            },
+        })
     }
 }
 
@@ -843,7 +908,7 @@ fn apply_cors(response: &mut Response, origin: Option<&str>) {
     }
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, OPTIONS"),
+        HeaderValue::from_static("GET, POST, PATCH, OPTIONS"),
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,

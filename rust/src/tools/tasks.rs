@@ -120,7 +120,9 @@ impl Tool for TaskUpdate {
             ));
         }
         ctx.authorize_memory("task.update", task_id).await?;
-        let task = ctx.store.update_task(task_id, status, notes)?;
+        let task = ctx
+            .store
+            .update_task(task_id, &ctx.session_id, status, notes)?;
         Ok(ToolOutcome::ok_with(
             serde_json::to_string_pretty(&json!({
                 "id": task.id,

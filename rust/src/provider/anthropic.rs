@@ -78,7 +78,10 @@ impl AnthropicProvider {
                     .api_version
                     .clone()
                     .unwrap_or_else(|| "2023-06-01".to_string()),
-            );
+            )
+            .timeout(std::time::Duration::from_secs(
+                self.config.timeout_secs.max(1),
+            ));
         if !self.api_key.is_empty() {
             builder = builder.header("x-api-key", self.api_key.expose().to_string());
         }
@@ -89,6 +92,7 @@ impl AnthropicProvider {
     }
 
     fn build_body(&self, request: &CompletionRequest) -> Value {
+        let names = super::ToolNameMap::build(&request.tools);
         let mut body = Map::new();
         body.insert("model".to_string(), json!(request.model));
         body.insert("max_tokens".to_string(), json!(request.max_output_tokens));
@@ -101,7 +105,7 @@ impl AnthropicProvider {
         }
         body.insert(
             "messages".to_string(),
-            json!(build_messages(&request.messages)),
+            json!(build_messages(&request.messages, &names)),
         );
         if !request.tools.is_empty() && request.tool_choice != ToolChoice::None {
             let tools: Vec<Value> = request
@@ -109,7 +113,7 @@ impl AnthropicProvider {
                 .iter()
                 .map(|tool| {
                     json!({
-                        "name": tool.name,
+                        "name": names.wire(&tool.name),
                         "description": tool.description,
                         "input_schema": tool.input_schema,
                     })
@@ -119,7 +123,7 @@ impl AnthropicProvider {
             let choice = match &request.tool_choice {
                 ToolChoice::Auto => json!({"type": "auto"}),
                 ToolChoice::Required => json!({"type": "any"}),
-                ToolChoice::Tool(name) => json!({"type": "tool", "name": name}),
+                ToolChoice::Tool(name) => json!({"type": "tool", "name": names.wire(name)}),
                 ToolChoice::None => json!({"type": "auto"}),
             };
             body.insert("tool_choice".to_string(), choice);
@@ -436,6 +440,7 @@ impl Provider for AnthropicProvider {
         sink: StreamSink,
     ) -> Result<CompletionResponse> {
         let started = std::time::Instant::now();
+        let names = super::ToolNameMap::build(&request.tools);
         let body = self.build_body(&request);
         let provider = self.name.clone();
         let response = send_with_retry(
@@ -450,7 +455,11 @@ impl Provider for AnthropicProvider {
             self.consume_stream(response, &cancel, &sink).await
         } else {
             self.consume_json(response).await
-        };
+        }
+        .map(|mut completion| {
+            super::remap_tool_names(&mut completion.blocks, &names);
+            completion
+        });
         telemetry::record_provider_call(
             &self.name,
             request.model.as_str(),
@@ -462,7 +471,7 @@ impl Provider for AnthropicProvider {
 }
 
 /// Convert neutral messages into Anthropic's alternating content arrays.
-fn build_messages(messages: &[Message]) -> Vec<Value> {
+fn build_messages(messages: &[Message], names: &super::ToolNameMap) -> Vec<Value> {
     let mut out: Vec<(String, Vec<Value>)> = Vec::new();
     for message in messages {
         match message.role {
@@ -496,7 +505,7 @@ fn build_messages(messages: &[Message]) -> Vec<Value> {
                             blocks.push(json!({
                                 "type": "tool_use",
                                 "id": id,
-                                "name": name,
+                                "name": names.wire(name),
                                 "input": input,
                             }));
                         }
@@ -767,7 +776,7 @@ mod tests {
         assert_eq!(body["max_tokens"], 1024);
         assert_eq!(body["stream"], true);
         assert_eq!(body["system"][0]["text"], "be careful");
-        assert_eq!(body["tools"][0]["name"], "fs.read");
+        assert_eq!(body["tools"][0]["name"], "fs_read");
         assert_eq!(body["tool_choice"]["type"], "auto");
         let messages = body["messages"].as_array().expect("messages");
         assert_eq!(messages[0]["role"], "user");
@@ -789,7 +798,7 @@ mod tests {
     #[test]
     fn consecutive_same_role_messages_merge() {
         let messages = vec![Message::user("one"), Message::user("two")];
-        let converted = build_messages(&messages);
+        let converted = build_messages(&messages, &crate::provider::ToolNameMap::default());
         assert_eq!(converted.len(), 1);
         assert_eq!(converted[0]["content"].as_array().expect("array").len(), 2);
     }

@@ -419,7 +419,7 @@ impl Cli {
                         let provider = harness.providers().resolve(name.as_deref())?;
                         let started = Instant::now();
                         let request = CompletionRequest {
-                            model: harness.config().effective_model()?,
+                            model: provider.model().to_string(),
                             system: "You are a connectivity probe for an AI harness.".to_string(),
                             messages: vec![crate::model::Message::user("Reply with exactly: ok")],
                             tools: Vec::new(),
@@ -676,6 +676,7 @@ async fn print_events(
     as_json: bool,
 ) {
     let mut at_line_start = true;
+    let mut printed_text = false;
     if as_json {
         while let Some(event) = receiver.recv().await {
             match serde_json::to_string(&event) {
@@ -689,6 +690,7 @@ async fn print_events(
         match event {
             HarnessEvent::TextDelta { text } => {
                 print!("{text}");
+                printed_text = true;
                 at_line_start = text.ends_with('\n');
                 let _ = tokio::io::stdout().flush().await;
             }
@@ -738,9 +740,19 @@ async fn print_events(
                 eprintln!("error ({code}): {message}");
                 at_line_start = true;
             }
-            HarnessEvent::Usage { .. }
-            | HarnessEvent::TurnStarted { .. }
-            | HarnessEvent::TurnCompleted { .. } => {}
+            HarnessEvent::TurnCompleted { text, .. } => {
+                if !as_json && !printed_text && !text.is_empty() {
+                    if !at_line_start {
+                        println!();
+                    }
+                    print!("{text}");
+                    if !text.ends_with('\n') {
+                        println!();
+                    }
+                    at_line_start = true;
+                }
+            }
+            HarnessEvent::Usage { .. } | HarnessEvent::TurnStarted { .. } => {}
         }
     }
     if !at_line_start {
