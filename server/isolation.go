@@ -127,6 +127,17 @@ type SecurityPostureCheck struct {
 	UngatedActiveTasks           int
 	TargetGateOptedOut           bool
 	TargetGatePostureUnavailable bool
+	// UntrustedBoundaryOff is set when ARTEX_UNTRUSTED_BOUNDARY turns the
+	// nonce-tagged framing of tool output off.
+	UntrustedBoundaryOff bool
+	// TaskBudgetUnlimited and IntentBudgetUnlimited are set when neither
+	// dimension of that budget is configured, so the level has no cap.
+	TaskBudgetUnlimited   bool
+	IntentBudgetUnlimited bool
+	// EgressProxyUnbound is set when neither the recording proxy nor a global
+	// egress proxy carries outbound traffic: browser and tool egress leaves
+	// from this host's own address.
+	EgressProxyUnbound bool
 }
 
 // SecurityStartupWarnings builds loud operator warnings when egress enforcement
@@ -140,6 +151,26 @@ func SecurityStartupWarnings(c SecurityPostureCheck) []string {
 		}
 		warnings = append(warnings,
 			fmt.Sprintf("EGRESS ENFORCEMENT IS OFF (EGRESS_MODE=%s): outbound connections from agent commands are not restricted by egress-guard. Enable docker-compose.egress.yml with EGRESS_MODE=enforce and populate egress-guard/lists/scope-domains.txt.", mode),
+		)
+	}
+	if c.UntrustedBoundaryOff {
+		warnings = append(warnings,
+			"UNTRUSTED-OUTPUT BOUNDARY IS OFF (ARTEX_UNTRUSTED_BOUNDARY=0): tool output reaches the model unframed, so text a target prints is not structurally separated from instructions. Unset the variable to frame every tool result between nonce-tagged markers.",
+		)
+	}
+	if c.TaskBudgetUnlimited {
+		warnings = append(warnings,
+			"NO TASK BUDGET AT STARTUP (ARTEX_TASK_BUDGET_TOKENS and ARTEX_TASK_BUDGET_TURNS unset): a task can spend tokens and turns without a cap and without the forced wrap-up that a budget triggers. Set both to bound a task's lifetime spend.",
+		)
+	}
+	if c.IntentBudgetUnlimited {
+		warnings = append(warnings,
+			"NO INTENT BUDGET AT STARTUP (ARTEX_INTENT_BUDGET_TOKENS and ARTEX_INTENT_BUDGET_TURNS unset): one worker run can loop without a cap. Set both to bound a single intent.",
+		)
+	}
+	if c.EgressProxyUnbound {
+		warnings = append(warnings,
+			"NO EGRESS PROXY IS BOUND AT STARTUP: browser and tool traffic leaves from this host's own address, so no recording proxy signs it and no residential or mobile ASN carries it. Set ARTEX_EGRESS_PROXY_URL (or a global proxy in Settings) to bind egress to one auditable address.",
 		)
 	}
 	if c.TargetGatePostureUnavailable {

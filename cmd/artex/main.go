@@ -318,6 +318,14 @@ func run() int {
 		postureCheck.UngatedActiveTasks = posture.UngatedUnfinishedTasks
 		postureCheck.TargetGateOptedOut = posture.ExplicitOptOutTasks > 0
 	}
+	// The blueprint controls that are configured by environment alone: report
+	// each one that is off at this start, so a deployment never assumes a
+	// boundary, a budget or an egress binding it does not have.
+	taskBudget, intentBudget := agent.BudgetsFromEnv()
+	postureCheck.UntrustedBoundaryOff = !agent.UntrustedBoundaryEnabled()
+	postureCheck.TaskBudgetUnlimited = taskBudget.Tokens == agent.Unlimited && taskBudget.Turns == agent.Unlimited
+	postureCheck.IntentBudgetUnlimited = intentBudget.Tokens == agent.Unlimited && intentBudget.Turns == agent.Unlimited
+	postureCheck.EgressProxyUnbound = mgr.ProxyAddr() == ""
 	server.LogSecurityStartupWarnings(postureCheck)
 
 	sandboxCfg, err := sandbox.PanelConfigFromEnv()

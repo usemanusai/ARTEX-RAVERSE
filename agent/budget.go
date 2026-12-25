@@ -90,15 +90,60 @@ func addUsage(s Spend, u llm.Usage) Spend {
 	return Spend{s.Tokens + int64(u.InputTokens+u.OutputTokens), s.Turns + 1}
 }
 
-// BudgetsFromEnv reads ARTEX_TASK_BUDGET_{TOKENS,TURNS} and
-// ARTEX_INTENT_BUDGET_{TOKENS,TURNS}. Unset, 0 or invalid = Unlimited.
-func BudgetsFromEnv() (task, intent Budget) {
-	env := func(k string) int64 {
-		n, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv(k)), 10, 64)
-		return n
+// BlueprintBudgetDefaultsEnv opts in to the isolation blueprint's intent budget
+// defaults: when it is set to 1/true/on/yes, an unset ARTEX_INTENT_BUDGET_TOKENS
+// or ARTEX_INTENT_BUDGET_TURNS takes the blueprint's value (50,000 tokens and 10
+// turns). An explicit value always wins, and the task budget stays opt-in: the
+// blueprint names no default for it.
+const BlueprintBudgetDefaultsEnv = "ARTEX_BUDGET_BLUEPRINT_DEFAULTS"
+
+// The blueprint's intent budget defaults, applied only under
+// BlueprintBudgetDefaultsEnv.
+const (
+	BlueprintIntentBudgetTokens int64 = 50_000
+	BlueprintIntentBudgetTurns  int64 = 10
+)
+
+// blueprintBudgetDefaultsEnabled reports whether the blueprint's intent budget
+// defaults are opted in.
+func blueprintBudgetDefaultsEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(BlueprintBudgetDefaultsEnv))) {
+	case "1", "true", "on", "yes":
+		return true
 	}
-	return NewBudget(env("ARTEX_TASK_BUDGET_TOKENS"), env("ARTEX_TASK_BUDGET_TURNS")),
-		NewBudget(env("ARTEX_INTENT_BUDGET_TOKENS"), env("ARTEX_INTENT_BUDGET_TURNS"))
+	return false
+}
+
+// BudgetsFromEnv reads ARTEX_TASK_BUDGET_{TOKENS,TURNS} and
+// ARTEX_INTENT_BUDGET_{TOKENS,TURNS}. Unset, 0 or invalid = Unlimited, except
+// under BlueprintBudgetDefaultsEnv: an intent dimension that is unset or invalid
+// takes the blueprint's 50,000 tokens / 10 turns, while an explicit 0 still means
+// unlimited.
+func BudgetsFromEnv() (task, intent Budget) {
+	env := func(k string) (int64, bool) {
+		raw := strings.TrimSpace(os.Getenv(k))
+		if raw == "" {
+			return 0, false
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	taskTokens, _ := env("ARTEX_TASK_BUDGET_TOKENS")
+	taskTurns, _ := env("ARTEX_TASK_BUDGET_TURNS")
+	intentTokens, tokensSet := env("ARTEX_INTENT_BUDGET_TOKENS")
+	intentTurns, turnsSet := env("ARTEX_INTENT_BUDGET_TURNS")
+	if blueprintBudgetDefaultsEnabled() {
+		if !tokensSet {
+			intentTokens = BlueprintIntentBudgetTokens
+		}
+		if !turnsSet {
+			intentTurns = BlueprintIntentBudgetTurns
+		}
+	}
+	return NewBudget(taskTokens, taskTurns), NewBudget(intentTokens, intentTurns)
 }
 
 // BudgetLedger meters one task. The total is restored from llm_usage when the

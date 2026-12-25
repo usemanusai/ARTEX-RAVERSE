@@ -156,13 +156,15 @@ type Engine struct {
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md):
-	timeoutMu    sync.Map // taskID -> *sync.Mutex, serializes settle entry with timeout mutations and deadline cache updates
-	settling     sync.Map // taskID -> bool, the task has entered the settlement sequence (stop dispatching/claiming intents)
-	deadline     sync.Map // taskID -> int64 unix, absolute deadline (stamped on first run; 0/missing = no limit)
-	stamped      sync.Map // taskID -> bool, whether first_run_at has been stamped (once per process)
-	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
-	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
-	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
+	timeoutMu      sync.Map // taskID -> *sync.Mutex, serializes settle entry with timeout mutations and deadline cache updates
+	settling       sync.Map // taskID -> bool, the task has entered the settlement sequence (stop dispatching/claiming intents)
+	deadline       sync.Map // taskID -> int64 unix, absolute deadline (stamped on first run; 0/missing = no limit)
+	stamped        sync.Map // taskID -> bool, whether first_run_at has been stamped (once per process)
+	inflight       sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
+	workersRunning sync.Map // taskID -> *int64, worker goroutines of the task that have not returned
+	workerSlotMap  sync.Map // taskID -> *workerSlots, worker name slots (work#1..work#N, reused)
+	coordStarted   sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
+	budgets        sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
@@ -992,7 +994,9 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		t.Notify() // already running — just nudge a planning round
 		return
 	}
-	rt := e.registerTaskRoutines(ctx, t.ID, 2+workers)
+	// planner, claim sweep and the worker supervisor. The supervisor spawns one
+	// worker per ready intent (up to the cap), so the pool is not a constant.
+	rt := e.registerTaskRoutines(ctx, t.ID, 3)
 	e.deleteMu.RUnlock()
 	if rt == nil {
 		e.started.Delete(t.ID)
@@ -1015,10 +1019,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.claimSweepLoop(loopCtx, t) })
-	for i := range workers {
-		name := fmt.Sprintf("work#%d", i+1)
-		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
-	}
+	runTaskRoutine(rt, func(loopCtx context.Context) { e.workerSupervisor(loopCtx, t, rt, workers) })
 	e.startDeadlineCoordinator(ctx, t) // task-level timeout timer (only when timeout>0; deduplicated)
 	// Kick the first planning round only when there are no active intents at all
 	// (open+running). For a task with seeded intents: the seed is already open, or the
@@ -1398,61 +1399,159 @@ func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, lab
 	return func() { close(quit); <-done }
 }
 
-func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
+// workerDispatchInterval is how often the supervisor re-reads the frontier. A
+// worker runs one intent and exits, so this is the dispatch latency, not a poll
+// per worker: an idle task costs one query per interval whatever the cap.
+const workerDispatchInterval = 400 * time.Millisecond
+
+// workerSupervisor keeps one worker goroutine per ready intent, up to cap
+// (0 = no cap). It replaces the fixed pool: a worker claims one intent, runs it
+// and exits, so a task with many ready intents is limited by its frontier
+// rather than by a constant, and an idle task holds no polling workers.
+func (e *Engine) workerSupervisor(ctx context.Context, t *Task, rt *taskRuntime, cap int) {
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		default:
 		}
-		_, worker := e.snapshotFor(t)
-		if worker == nil {
+		if e.workerDispatchBlocked(t) {
+			if sleepCtx(ctx, 500*time.Millisecond) {
+				return
+			}
+			continue
+		}
+		if _, worker := e.snapshotFor(t); worker == nil {
 			if sleepCtx(ctx, 1500*time.Millisecond) {
 				return
 			}
 			continue
 		}
-		if e.IsPaused(t.ID) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
+		ready, err := t.Store.CountReadyIntents()
+		if err != nil {
+			if sleepCtx(ctx, time.Second) {
 				return
 			}
-			continue // user-paused: don't claim/execute intents
+			continue
 		}
-		if e.IsDeleting(t.ID) {
-			return
-		}
-		if e.isSettling(t.ID) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
-				return
+		running := int(atomic.LoadInt64(e.workersRunningCounter(t.ID)))
+		for i := 0; i < workerDispatchCount(ready, running, cap); i++ {
+			if !e.spawnWorker(rt, t) {
+				break
 			}
-			continue // task timeout settlement in progress: claim no new intents (running ones settle themselves; the coordinator waits for them to drain)
 		}
-		if e.budgetBlocksClaim(t.ID) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
-				return
-			}
-			continue // run budget below one worker's estimate: dispatch no new worker (the planner loop settles the task)
-		}
-		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
-				return
-			}
-			continue // task already terminal (done/failed/timeout): stop claiming leftover intents; do not churn the frontier after completion
-		}
-		if !e.beginTaskOperation(t.ID) {
-			return
-		}
-		claimed := e.runWorkerStep(ctx, t, name, worker)
-		e.decInflight(t.ID)
-		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
+		if sleepCtx(ctx, workerDispatchInterval) {
 			return
 		}
 	}
 }
 
+// workerDispatchCount is how many workers to start now: one per ready intent
+// that no running worker covers, never more than the cap when one is set.
+func workerDispatchCount(ready, running, cap int) int {
+	want := ready - running
+	if cap > 0 {
+		want = min(want, cap-running)
+	}
+	return max(want, 0)
+}
+
+// workerDispatchBlocked reports whether the task must dispatch no new worker
+// right now. The reasons are the ones the fixed pool checked on every pass.
+func (e *Engine) workerDispatchBlocked(t *Task) bool {
+	switch {
+	case e.IsPaused(t.ID):
+		return true // user-paused: don't claim/execute intents
+	case e.IsDeleting(t.ID):
+		return true
+	case e.isSettling(t.ID):
+		return true // task timeout settlement in progress: claim no new intents
+	case e.budgetBlocksClaim(t.ID):
+		return true // run budget below one worker's estimate: the planner loop settles the task
+	case e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)):
+		return true // task already terminal: do not churn the frontier after completion
+	}
+	return false
+}
+
+// spawnWorker starts one worker goroutine that runs a single intent. It is
+// registered in the task's WaitGroup from inside the supervisor, which holds a
+// count of its own, so the Add is ordered against Wait's drain.
+func (e *Engine) spawnWorker(rt *taskRuntime, t *Task) bool {
+	e.runtimeMu.Lock()
+	if e.draining {
+		e.runtimeMu.Unlock()
+		return false
+	}
+	rt.wg.Add(1)
+	e.runtimeMu.Unlock()
+	slots := e.workerSlotsFor(t.ID)
+	slot := slots.acquire()
+	name := fmt.Sprintf("work#%d", slot)
+	atomic.AddInt64(e.workersRunningCounter(t.ID), 1)
+	go func() {
+		defer rt.wg.Done()
+		defer atomic.AddInt64(e.workersRunningCounter(t.ID), -1)
+		defer slots.release(slot)
+		e.workerOnce(rt.ctx, t, name)
+	}()
+	return true
+}
+
+// workerOnce claims and settles at most one intent, then returns.
+func (e *Engine) workerOnce(ctx context.Context, t *Task, name string) {
+	if ctx.Err() != nil || e.workerDispatchBlocked(t) {
+		return
+	}
+	_, worker := e.snapshotFor(t)
+	if worker == nil {
+		return
+	}
+	if !e.beginTaskOperation(t.ID) {
+		return
+	}
+	defer e.decInflight(t.ID)
+	e.runWorkerStep(ctx, t, name, worker)
+}
+
+// workersRunningCounter counts the worker goroutines of one task that have not
+// returned yet, so the supervisor never over-dispatches.
+func (e *Engine) workersRunningCounter(taskID string) *int64 {
+	v, _ := e.workersRunning.LoadOrStore(taskID, new(int64))
+	return v.(*int64)
+}
+
+// workerSlotsFor returns the name-slot allocator of one task, so worker names
+// stay work#1..work#N and are reused instead of growing without bound.
+func (e *Engine) workerSlotsFor(taskID string) *workerSlots {
+	v, _ := e.workerSlotMap.LoadOrStore(taskID, &workerSlots{used: map[int]bool{}})
+	return v.(*workerSlots)
+}
+
+// workerSlots hands out the lowest free worker index.
+type workerSlots struct {
+	mu   sync.Mutex
+	used map[int]bool
+}
+
+func (s *workerSlots) acquire() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := 1; ; i++ {
+		if !s.used[i] {
+			s.used[i] = true
+			return i
+		}
+	}
+}
+
+func (s *workerSlots) release(i int) {
+	s.mu.Lock()
+	delete(s.used, i)
+	s.mu.Unlock()
+}
+
 // runWorkerStep claims one intent from the frontier and fully settles it via
-// runIntent. Returns false when nothing was claimable. The pool worker loop is its
-// only caller.
+// runIntent. Returns false when nothing was claimable. workerOnce is its only
+// caller.
 func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
 	intent, token, claimedAt := e.claimNext(t, name)
 	if intent == nil {

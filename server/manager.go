@@ -397,8 +397,10 @@ const (
 	// deepSeekWebSearchBackend borrows the active LLM profile instead of its own
 	// key, so it only works on an anthropic-format profile pointed at DeepSeek.
 	deepSeekWebSearchBackend = "deepseek"
-	// defaultWorkers is the concurrent work-agent count when the setting is unset.
-	defaultWorkers = 3
+	// defaultWorkers is the concurrent work-agent cap when the setting is unset.
+	// 0 means no cap: one worker per ready intent, so a task is limited by its
+	// own frontier rather than by a constant. A positive value is the opt-in cap.
+	defaultWorkers = 0
 	// defaultConcurrencyLimit is the simultaneous-running-task cap when the feature
 	// is enabled but no explicit limit was saved.
 	defaultConcurrencyLimit = 5
@@ -431,24 +433,26 @@ func (m *Manager) SetConcurrency(enabled bool, limit int) error {
 	return m.pg.SetSetting(settingConcurrencyOn, strconv.FormatBool(enabled))
 }
 
-// Workers returns the configured concurrent work-agent count (default 3). Read
-// per-task at engine.Run, so a change applies to tasks started afterwards.
+// Workers returns the concurrent work-agent cap (0 = no cap, the default: one
+// worker per ready intent). Read per-task at engine.Run, so a change applies to
+// tasks started afterwards.
 func (m *Manager) Workers() int {
 	v, ok, err := m.pg.GetSetting(settingWorkers)
 	if err != nil || !ok {
 		return defaultWorkers
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n <= 0 {
+	if err != nil || n < 0 {
 		return defaultWorkers
 	}
 	return n
 }
 
-// SetWorkers persists the concurrent work-agent count. Values <=0 are rejected.
+// SetWorkers persists the concurrent work-agent cap. 0 means no cap; a negative
+// value is rejected.
 func (m *Manager) SetWorkers(n int) error {
-	if n <= 0 {
-		return fmt.Errorf("workers must be >0")
+	if n < 0 {
+		return fmt.Errorf("workers must be >=0 (0 = no cap)")
 	}
 	return m.pg.SetSetting(settingWorkers, strconv.Itoa(n))
 }
@@ -544,6 +548,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.
 	if err := m.loadGlobalProxy(pg); err != nil {
+		_ = pg.Close()
+		return nil, err
+	}
+	// A deployment that declares its egress proxy in the environment binds it
+	// here, before the recording proxy and the browser MCP read the setting.
+	if err := m.applyEgressProxyEnv(); err != nil {
 		_ = pg.Close()
 		return nil, err
 	}
@@ -1093,6 +1103,50 @@ func (m *Manager) loadGlobalProxy(g globalProxyReader) error {
 		m.globalProxy = ""
 	}
 	m.mu.Unlock()
+	return nil
+}
+
+// EgressProxyEnv is the deployment-declared egress proxy. When it is set, every
+// outbound browser and tool connection leaves through it, whatever the panel has
+// saved: the value is validated like a panel-set proxy and saved as the manual
+// global proxy, so the recording proxy's upstream, the browser MCP row, the
+// sandbox shared-browser allowance and the target gate's exemptions all follow
+// the same address. Unset or empty leaves the stored setting alone.
+const EgressProxyEnv = "ARTEX_EGRESS_PROXY_URL"
+
+// egressProxyFromEnv returns the validated proxy the environment declares, and
+// "" when it declares none. An invalid value is an error: a deployment that
+// names an egress proxy must not silently run direct.
+func egressProxyFromEnv() (string, error) {
+	raw := strings.TrimSpace(os.Getenv(EgressProxyEnv))
+	if raw == "" {
+		return "", nil
+	}
+	if _, err := traffic.ValidateProxyURL(raw); err != nil {
+		return "", fmt.Errorf("%s: %w", EgressProxyEnv, err)
+	}
+	return raw, nil
+}
+
+// applyEgressProxyEnv binds egress to EgressProxyEnv when it is set and differs
+// from the stored global proxy. Saving it deactivates a proxy pool entry, the
+// same way a proxy typed into the panel does, so the panel never shows a pool
+// entry as active while the environment carries the traffic.
+func (m *Manager) applyEgressProxyEnv() error {
+	raw, err := egressProxyFromEnv()
+	if err != nil {
+		return err
+	}
+	if raw == "" || raw == m.GlobalProxy() {
+		return nil
+	}
+	if err := m.pg.SetManualGlobalProxy(raw); err != nil {
+		return fmt.Errorf("%s: save global proxy: %w", EgressProxyEnv, err)
+	}
+	m.mu.Lock()
+	m.globalProxy = raw
+	m.mu.Unlock()
+	log.Printf("[egress] %s bound egress to %s (saved as the global proxy; any active proxy pool entry is deactivated)", EgressProxyEnv, proxyWithoutCredentials(raw))
 	return nil
 }
 

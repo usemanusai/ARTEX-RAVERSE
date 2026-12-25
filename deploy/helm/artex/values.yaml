@@ -72,6 +72,8 @@ existingSecret: ""
 panel:
   # Extra plain environment (ARTEX_LLM_PROVIDER, ARTEX_LLM_MODEL, ...). The
   # schema refuses secret-looking names and the names the chart sets.
+  # ARTEX_EGRESS_PROXY_URL belongs here too: it binds egress to one declared
+  # proxy and is saved as the global proxy at start (docs/OPS.md).
   env: {}
   resources:
     requests:
