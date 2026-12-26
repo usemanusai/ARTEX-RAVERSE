@@ -91,8 +91,9 @@ docker compose logs artex | grep "Setup token"
 ## Multi-provider workers
 
 In **System → LLM**, configure the profiles you want to use. In **System → Settings**,
-set the concurrent worker count to at least **2** before starting a task (the count
-applies to subsequently started tasks). In **System → Agents → Worker**, leave the
+leave the concurrent worker count at its default of **0** (no cap: one worker per ready
+intent) or set a positive cap before starting a task (the count applies to subsequently
+started tasks). In **System → Agents → Worker**, leave the
 model set to follow the task; a fixed Worker model takes precedence over rotation.
 
 When creating a task, select both profiles in **LLM config chain**, arrange their
@@ -329,7 +330,10 @@ worker remains confined to the intent it claimed.
   Switching Turbo off stops further automatic decisions; the recorded ones and their pins stay
   until revoked. Each switch is recorded in the task's activity history like a gate flip.
 - **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
-  workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
+  workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run.
+  `ARTEX_BUDGET_BLUEPRINT_DEFAULTS=1` opts in to the isolation blueprint's intent defaults
+  (50,000 tokens and 10 turns) when those two are unset; an explicit value or an explicit `0`
+  still wins, and the task budget stays opt-in. Near the
   limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot
   cover it. A normal planner round is only started when the remaining budget covers the planner
   estimate and the next worker; past the task budget plus the reserve the final goal judgment is
@@ -338,12 +342,30 @@ worker remains confined to the intent it claimed.
   the wrap-up reserve only has that reserve left, so the revived run wraps up instead of starting
   another worker. The per-worker cost estimate starts again from the defaults (50,000 tokens and
   10 turns) until a worker finishes in this process.
+- **Declared egress proxy**: `ARTEX_EGRESS_PROXY_URL` binds every outbound browser and tool
+  connection to one address (`http`, `https` or `socks5`, optional `user:pass`). It is validated
+  at start, an invalid value stops the start instead of running direct, and it is saved as the
+  global proxy, so the recording proxy's upstream, the browser MCP and the target gate's
+  exemptions all follow it. Unset keeps the proxy saved in Settings.
+- **Work concurrency**: the worker count in **System → Settings** is a cap, not a pool size.
+  `0` (the default) means no cap: the engine starts one worker per ready intent and a worker
+  exits when its intent is settled, so a task is limited by its own frontier. A positive value
+  caps how many run at once. Applies to tasks started afterwards.
 - **Noise governor**: `ARTEX_NOISE_PROFILE=quiet|balanced|aggressive` paces requests ARTEX sends to
   targets (per-host rate, burst, in-flight limit, jitter, backoff on 429/503, short GET caching).
   With a profile set, agents also receive low-and-slow flags for the installed scanners.
 - **Untrusted-output boundary (on by default)**: tool results are framed between nonce-tagged
   markers so the model treats them as data, not instructions. Disable with
   `ARTEX_UNTRUSTED_BOUNDARY=0`.
+- **Deception signals (on by default)**: every tool result is scanned for text that addresses the
+  agent directly, asks for credentials or lures it, which is what a honeypot or an indirect
+  injection looks like. A new hit is recorded in the task's activity trail and shown to the
+  planner once, inside the data envelope, as an observation about the target; nothing is blocked
+  and no decision changes. Disable with `ARTEX_DECEPTION_SIGNALS=0`.
+- **Secret tool arguments are redacted**: a credential passed as a tool argument (`api_key`,
+  `solver_secrets`, `byok_api_key`, `gemini_api_key`, `token`, `password`, `secret`, ...) still
+  reaches the tool, but the activity trail, intercept context and UI store `[REDACTED]` instead
+  of the value.
 
 ### Assets and coverage
 

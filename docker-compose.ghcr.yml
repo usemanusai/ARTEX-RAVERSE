@@ -78,6 +78,12 @@ services:
       # Exact host:port list the model-list fetch may reach on private addresses
       # (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
+      # Streaming and optional gateway credentials (see .env.example).
+      ARTEX_LLM_STREAM: ${ARTEX_LLM_STREAM:-}
+      ARTEX_LLM_API_KEY: ${ARTEX_LLM_API_KEY:-}
+      ARTEX_LLM_CUSTOM_HEADERS: ${ARTEX_LLM_CUSTOM_HEADERS:-}
+      ARTEX_LLM_RESPONSE_HEADER_TIMEOUT: ${ARTEX_LLM_RESPONSE_HEADER_TIMEOUT:-}
+      ARTEX_LLM_STREAM_IDLE_TIMEOUT: ${ARTEX_LLM_STREAM_IDLE_TIMEOUT:-}
       ARTEX_NOTIFY_PRIVATE_ENDPOINTS: ${ARTEX_NOTIFY_PRIVATE_ENDPOINTS:-}
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}
@@ -86,8 +92,30 @@ services:
       # first start).
       ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
       ARTEX_TRUSTED_PROXIES: ${ARTEX_TRUSTED_PROXIES:-}
+      # Egress proxy declared by the deployment: validated at start and saved as the
+      # global proxy (recording proxy upstream, browser MCP, gate exemptions).
+      ARTEX_EGRESS_PROXY_URL: ${ARTEX_EGRESS_PROXY_URL:-}
       # Untrusted-output boundary: on by default (empty = on); set 0 to disable.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}
+      # Deception signals: on by default; set ARTEX_DECEPTION_SIGNALS=0 to disable.
+      ARTEX_DECEPTION_SIGNALS: ${ARTEX_DECEPTION_SIGNALS:-}
+      # Anti-polling tool classification (qualified mcp__server__tool names).
+      ARTEX_ANTIPOLL_READ_TOOLS: ${ARTEX_ANTIPOLL_READ_TOOLS:-}
+      ARTEX_ANTIPOLL_WAIT_TOOLS: ${ARTEX_ANTIPOLL_WAIT_TOOLS:-}
+      ARTEX_ANTIPOLL_MUTATE_TOOLS: ${ARTEX_ANTIPOLL_MUTATE_TOOLS:-}
+      ARTEX_ANTIPOLL_REPEAT: ${ARTEX_ANTIPOLL_REPEAT:-}
+      ARTEX_ANTIPOLL_EXTRA_TOOLS: ${ARTEX_ANTIPOLL_EXTRA_TOOLS:-}
+      ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH: ${ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH:-}
+      ARTEX_FAILLOOP_REPEAT: ${ARTEX_FAILLOOP_REPEAT:-}
+      ARTEX_DNS_RESOLVERS: ${ARTEX_DNS_RESOLVERS:-}
+      ARTEX_GHIDRA_URL: ${ARTEX_GHIDRA_URL:-}
+      ARTEX_GHIDRA_API_KEY: ${ARTEX_GHIDRA_API_KEY:-}
+      ARTEX_JEPA_MODE: ${ARTEX_JEPA_MODE:-}
+      ARTEX_JEPA_RECORD: ${ARTEX_JEPA_RECORD:-}
+      ARTEX_JEPA_TIMEOUT: ${ARTEX_JEPA_TIMEOUT:-}
+      ARTEX_JEPA_TOKEN: ${ARTEX_JEPA_TOKEN:-}
+      ARTEX_JEPA_TAU_SURPRISE: ${ARTEX_JEPA_TAU_SURPRISE:-}
+      ARTEX_JEPA_TAU_UNCERTAIN: ${ARTEX_JEPA_TAU_UNCERTAIN:-}
       ARTEX_UPDATE_CHECK: ${ARTEX_UPDATE_CHECK:-}
       ARTEX_DNSLOG_POLL_INTERVAL: ${ARTEX_DNSLOG_POLL_INTERVAL:-}
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
@@ -102,6 +130,8 @@ services:
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+      # Opt-in blueprint intent budget: an unset intent budget takes 50000 tokens and 10 turns.
+      ARTEX_BUDGET_BLUEPRINT_DEFAULTS: ${ARTEX_BUDGET_BLUEPRINT_DEFAULTS:-}
       # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}

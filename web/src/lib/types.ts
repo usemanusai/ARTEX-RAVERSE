@@ -1123,7 +1123,7 @@ export interface Settings {
   // through. Acts as the MITM upstream when traffic capture is on; injected directly into the agent's bash/WebFetch when capture is off. Empty = direct.
   global_proxy?: string;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
-  workers?: number; // concurrent worker agent count (default 3); applies to tasks started afterwards
+  workers?: number; // concurrent worker agent cap (0 = no cap, the default: one worker per ready intent); applies to tasks started afterwards
   // Traffic retention: delete recorded exchanges older than this many days.
   // 0 (default) keeps traffic forever. Bound finding evidence is unaffected.
   traffic_retention_days?: number;

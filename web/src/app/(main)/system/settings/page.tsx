@@ -91,8 +91,8 @@ export default function SystemSettingsPage() {
   });
   const saveWorkers = () => {
     const n = Number(workers);
-    if (!Number.isInteger(n) || n <= 0) {
-      toast.error(t("Concurrency must be an integer greater than 0"));
+    if (!Number.isInteger(n) || n < 0) {
+      toast.error(t("Concurrency must be a whole number of 0 or more (0 = no cap)"));
       return;
     }
     workersSave.mutate(n);
@@ -892,7 +892,7 @@ export default function SystemSettingsPage() {
             <CardDescription>
               {rich(
                 t(
-                  "The number of worker agents running concurrently per task (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>apply to tasks started afterwards</b>; running tasks are unaffected.",
+                  "The number of worker agents running concurrently per task. 0 (the default) means no cap: one worker per ready intent. A positive value caps it. Higher values mean more parallel probing and higher consumption. Changes <b>apply to tasks started afterwards</b>; running tasks are unaffected.",
                 ),
               )}
             </CardDescription>
@@ -901,9 +901,9 @@ export default function SystemSettingsPage() {
             <div className="flex items-center gap-2">
               <Input
                 type="number"
-                min={1}
+                min={0}
                 className="w-32 font-mono text-sm"
-                placeholder="3"
+                placeholder="0"
                 value={workers}
                 disabled={!loaded || savingWorkers}
                 onChange={(e) => dispatch({ type: "runtimeChanged", patch: { workers: e.target.value } })}

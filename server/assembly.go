@@ -503,7 +503,7 @@ func sharedBrowserAllowedInSandbox(ctx context.Context, m *db.MCPServer) bool {
 			return true
 		}
 	}
-	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ARTEX_EGRESS_PROXY"} {
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ARTEX_EGRESS_PROXY", EgressProxyEnv} {
 		if strings.TrimSpace(os.Getenv(k)) != "" {
 			return true
 		}

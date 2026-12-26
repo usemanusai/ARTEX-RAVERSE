@@ -38,6 +38,12 @@ DNS) until the guard restarts cleanly.
 - New engagement: edit `lists/scope-domains.txt` and `lists/scope-cidrs.txt` (or
   generate them, see "Deriving the scope lists from ARTEX"), then
   `docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress-guard`.
+  If the deployment has a `docker-compose.override.yml`, pass it too
+  (`-f docker-compose.override.yml`): giving `-f` disables Compose's automatic
+  override load, so omitting it drops the override's port bindings and mounts.
+- The overlay passes `EGRESS_MODE` to the ARTEX container as well as to the guard,
+  so the panel's startup posture check reflects the mode instead of warning that
+  egress enforcement is off.
 - Calibrate: `sudo egress-guard/report.sh` (or pass `"48 hours ago"`). Lists flagged
   connections and resolved names outside the allowlist.
 - Turn blocking on: set `EGRESS_MODE=enforce` in `.env` and bring the service up again.

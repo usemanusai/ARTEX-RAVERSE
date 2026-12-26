@@ -67,7 +67,8 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			emit(r)
 		}
 	}
-	toolNames := map[string]string{} // tool_use id -> name, to label results
+	toolNames := map[string]string{}  // tool_use id -> name, to label results
+	toolInputs := map[string]string{} // tool_use id -> arguments, for the deception scan
 
 	var tbuf strings.Builder
 	var tkind string
@@ -118,13 +119,15 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			flush()
 			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
 			in := string(ev.ToolUse.Input)
-			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
+			toolInputs[ev.ToolUse.ID] = in
+			persisted := redactToolInput(in)
+			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, persisted)
+			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, []byte(persisted))
 			pollDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			gateDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
-				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
+				Summary: ev.ToolUse.Name + " " + firstLine(persisted, 200), Detail: persisted})
 		case harness.KindToolResult:
 			if ev.ToolResult == nil {
 				continue
@@ -145,6 +148,12 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			}
 			rec(db.Activity{Kind: "tool_result", Tool: toolName, ToolUseID: ev.ToolResult.ToolUseID,
 				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out, Metadata: meta})
+			// Target text that addresses the agent directly is a honeypot or an
+			// injection indicator: record it for the planner and show the operator.
+			for _, note := range observeDeception(ctx, toolName, toolInputs[ev.ToolResult.ToolUseID], out) {
+				rec(db.Activity{Kind: "text", Summary: note})
+			}
+			delete(toolInputs, ev.ToolResult.ToolUseID)
 			if gRecs, sweepDetected := gateDet.onToolResultMulti(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); len(gRecs) > 0 || sweepDetected {
 				if gateHooks.RecordGateConstant != nil {
 					for _, gRec := range gRecs {

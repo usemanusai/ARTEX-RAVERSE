@@ -1,6 +1,9 @@
 # Optional, Linux-only egress allowlist for the ARTEX network. See egress-guard/README.md.
 # Enable by adding this overlay to every compose command:
 #   docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d
+# If the deployment has a docker-compose.override.yml, pass it too
+# (docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.egress.yml up -d):
+# giving -f disables Compose's automatic override load.
 # It needs NET_ADMIN and edits the host firewall (DOCKER-USER chain). Without
 # this overlay the main compose file is unchanged, so this is fully opt-in.
 services:
@@ -9,6 +12,10 @@ services:
     # feeds the allowlist. depends_on merges with the base file's postgres entry.
     dns:
       - 172.31.250.1
+    environment:
+      # The panel's startup posture check reads EGRESS_MODE from its own env;
+      # pass it here so the overlay clears the "EGRESS ENFORCEMENT IS OFF" warning.
+      EGRESS_MODE: ${EGRESS_MODE:-}
     depends_on:
       egress-guard:
         condition: service_started

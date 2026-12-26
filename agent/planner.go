@@ -62,6 +62,11 @@ type Planner struct {
 	signalMu       sync.Mutex
 	seenSignals    map[int64]map[string]int
 
+	// deceptionSignals reports target text that addressed the agent directly
+	// (nil = off). seenDeception tracks the keys already shown per task.
+	deceptionSignals func(taskID int64) []DeceptionSignal
+	seenDeception    map[int64]map[string]bool
+
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
 	// session, but the shared store lets it record a serial exploit chain once and
@@ -713,6 +718,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
 	situational += passiveBlock
+	// Target text that addressed the agent directly: a honeypot or injection indicator.
+	deceptionBlock, deceptionShown := p.deceptionSignalsBlock(taskID, env)
+	situational += deceptionBlock
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
@@ -836,6 +844,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if err == nil {
 		// A failed round is retried or reopened: it shows its passive leads again.
 		p.markPassiveSignalsSeen(taskID, passiveShown)
+		p.markDeceptionSignalsSeen(taskID, deceptionShown)
 	}
 	return tsx.GoalMet, tsx.Reason, err
 }
