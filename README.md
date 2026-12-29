@@ -745,7 +745,7 @@ package space after verification. Existing local archives remain usable. See
 [Task archive storage](docs/task-archive-storage.md) for configuration, permissions,
 integrity checks, temporary disk requirements and recovery.
 
-**Concurrency**: work agents per task, in "System Settings" (default 3).
+**Concurrency**: work agents per task, in "System Settings" (default 0, no cap).
 
 **Untrusted-output boundary (on by default)**: tool results for the worker, planner, chat and main
 agent are framed between nonce-tagged markers so the model treats them as data, not instructions.
