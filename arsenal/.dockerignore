@@ -1,0 +1,36 @@
+# Keep the build context lean and secret-free
+.git
+.gitignore
+docs/
+assets/
+*.pdf
+
+# Python caches / local envs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Local state, secrets and backups (never bake these into an image)
+.env
+.env.*
+!.env.example
+*.bak-*
+.artex-arsenal-kit.json
+.arsenal-backups/
+**/redirector-config.json
+**/relay-config.json
+**/reverse-config.json
+**/c2-config.json
+*-audit.jsonl
+
+# Editor / OS cruft
+.DS_Store
+Thumbs.db
+
+# Docker artifacts themselves
+Dockerfile
+.dockerignore
+docker-compose.yml
+docker/reports/

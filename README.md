@@ -53,6 +53,10 @@ justify it, and every autonomous action passes through scope rules, approval gat
 > skills, MCP both directions, operator UI). It does not compile Go code and does not claim a
 > line-for-line port; see [rust/README.md](rust/README.md) and [rust/PARITY.md](rust/PARITY.md).
 
+> **Arsenal kit:** [`arsenal/`](arsenal/) vendors the ARTEX Arsenal Kit — 53 skills, 33 custom
+> tools, 11 MCP presets, hardening rules, C2 adapters, a redirector and a cross-platform
+> installer. See [docs/ARSENAL_KIT.md](docs/ARSENAL_KIT.md) for the combined layout and commands.
+
 ## Quick start
 
 ```bash

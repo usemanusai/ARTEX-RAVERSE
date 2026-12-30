@@ -1,0 +1,57 @@
+{
+  "key": "cve_lookup",
+  "description": "Authorized CVE research: query NVD 2.0 by keyword, CVE id or CPE (or read an offline JSON export) and summarize CVSS, description and references. NVD access depends on egress allowlist.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "keyword": {
+        "type": "string",
+        "description": "Product/technology keyword, e.g. 'nginx 1.18'"
+      },
+      "cve": {
+        "type": "string",
+        "description": "Exact CVE id, e.g. CVE-2024-1234"
+      },
+      "cpe": {
+        "type": "string",
+        "description": "CPE 2.3 match string, e.g. cpe:2.3:a:nginx:nginx:1.18.0:*:*:*:*:*:*:*"
+      },
+      "data_file": {
+        "type": "string",
+        "description": "Optional offline JSON file under /workspace or /opt"
+      },
+      "api_key": {
+        "type": "string",
+        "description": "Optional NVD API key"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Max CVEs to print",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 100
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 30,
+        "minimum": 5,
+        "maximum": 120
+      }
+    }
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport urllib.parse, urllib.request, urllib.error\n\ndata = params()\nkeyword = p(data, \"keyword\", \"\")\ncve = p(data, \"cve\", \"\")\ncpe = p(data, \"cpe\", \"\")\ndata_file = p(data, \"data_file\", \"\")\napi_key = p(data, \"api_key\", \"\")\nlimit = int(p(data, \"limit\", 20) or 20)\ntimeout = int(p(data, \"timeout\", 30) or 30)\n\ndef summarize(item):\n    c = item.get(\"cve\", item) if isinstance(item, dict) else {}\n    cid = c.get(\"id\", item.get(\"id\", \"\")) if isinstance(c, dict) else item.get(\"id\", \"\")\n    desc = \"\"\n    for d in c.get(\"descriptions\", []) or []:\n        if isinstance(d, dict) and d.get(\"lang\", \"\").startswith(\"en\"):\n            desc = d.get(\"value\", \"\")\n            break\n    score, sev = \"\", \"\"\n    metrics = c.get(\"metrics\") or {}\n    for key in (\"cvssMetricV31\", \"cvssMetricV30\", \"cvssMetricV2\"):\n        arr = metrics.get(key) or []\n        if arr:\n            cd = arr[0].get(\"cvssData\") or {}\n            score = str(cd.get(\"baseScore\", \"\"))\n            sev = str(cd.get(\"baseSeverity\", arr[0].get(\"baseSeverity\", \"\")))\n            break\n    refs = [r.get(\"url\", \"\") for r in (c.get(\"references\") or []) if isinstance(r, dict)][:3]\n    published = c.get(\"published\", \"\")\n    lines = [\"%s | CVSS %s %s | %s\" % (cid, score or \"?\", sev or \"?\", published)]\n    lines.append(\"  \" + (desc[:600] if desc else \"(no English description)\"))\n    if refs:\n        lines.append(\"  refs: \" + \" , \".join(refs))\n    return \"\\n\".join(lines)\n\nif data_file:\n    if not (data_file.startswith(\"/workspace/\") or data_file.startswith(\"/opt/\")):\n        out(\"ERROR: data_file must be under /workspace/ or /opt/\")\n        sys.exit(0)\n    try:\n        doc = json.load(open(data_file, encoding=\"utf-8\"))\n    except Exception as ex:\n        out(\"ERROR: cannot read data_file: %s\" % ex)\n        sys.exit(0)\n    items = doc.get(\"vulnerabilities\", doc) if isinstance(doc, dict) else doc\n    if not isinstance(items, list):\n        out(\"ERROR: data_file must contain a list or {vulnerabilities: []}\")\n        sys.exit(0)\n    q = (keyword or cve or cpe).lower()\n    filtered = []\n    for it in items:\n        text = json.dumps(it).lower()\n        if not q or q in text:\n            filtered.append(it)\n    out(\"offline_matches: %d\\n\" % len(filtered) + \"\\n\".join(summarize(x) for x in filtered[:limit]))\n    sys.exit(0)\nif not (keyword or cve or cpe):\n    out(\"ERROR: provide keyword, cve, cpe or data_file\")\n    sys.exit(0)\nqs = {\"resultsPerPage\": str(max(1, min(2000, limit)))}\nif cve:\n    qs[\"cveId\"] = cve\nelif cpe:\n    qs[\"virtualMatchString\"] = cpe\nelse:\n    qs[\"keywordSearch\"] = keyword\nurl = \"https://services.nvd.nist.gov/rest/json/cves/2.0?\" + urllib.parse.urlencode(qs)\nheaders = {\"User-Agent\": UA_DEFAULT, \"Accept\": \"application/json\"}\nif api_key:\n    headers[\"apiKey\"] = api_key\nreq = urllib.request.Request(url, headers=headers)\ntry:\n    with urllib.request.urlopen(req, timeout=timeout) as resp:\n        doc = json.loads(resp.read().decode(\"utf-8\", \"replace\"))\nexcept urllib.error.HTTPError as ex:\n    out(\"ERROR: NVD HTTP %s (rate limit/egress policy?): %s\" % (ex.code, ex.read(200).decode(\"utf-8\", \"replace\")))\n    sys.exit(0)\nexcept Exception as ex:\n    out(\"ERROR: NVD query failed (egress allowlist may block external APIs): %s\" % ex)\n    sys.exit(0)\nvulns = doc.get(\"vulnerabilities\", [])\nout(\"query: %s\\ntotal_results: %s\\n\\n\" % (url, doc.get(\"totalResults\", len(vulns))) + \"\\n\\n\".join(summarize(v) for v in vulns[:limit]))\n",
+    "timeout_ms": 60000
+  }
+}

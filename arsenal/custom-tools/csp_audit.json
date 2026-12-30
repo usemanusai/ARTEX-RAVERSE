@@ -1,0 +1,39 @@
+{
+  "key": "csp_audit",
+  "description": "Analyse a Content-Security-Policy for common weaknesses (unsafe-inline, unsafe-eval, wildcards, data:, missing default-src/object-src/base-uri/frame-ancestors). Accepts a policy string or fetches the CSP header from a URL. Pure offline analysis, no exploitation.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "policy": {
+        "type": "string",
+        "description": "CSP policy text to analyse directly"
+      },
+      "url": {
+        "type": "string",
+        "description": "URL to fetch the CSP header from (if policy not given)"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 15,
+        "minimum": 3,
+        "maximum": 60
+      }
+    },
+    "required": []
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\nUA = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\nimport urllib.request, urllib.error, ssl\ndata = params()\npolicy = p(data, \"policy\")\nurl = p(data, \"url\")\ntimeout = int(p(data, \"timeout\", 15) or 15)\nsource = \"policy\"\nif not policy and url:\n    if not url.startswith((\"http://\", \"https://\")):\n        url = \"https://\" + url\n    ctx = ssl.create_default_context()\n    req = urllib.request.Request(url, headers={\"User-Agent\": UA})\n    try:\n        r = urllib.request.urlopen(req, timeout=timeout, context=ctx)\n        hdrs = {k.lower(): v for k, v in r.headers.items()}\n    except urllib.error.HTTPError as e:\n        hdrs = {k.lower(): v for k, v in (e.headers or {}).items()}\n    except Exception as ex:\n        out(\"ERROR: request failed: %s\" % ex)\n        sys.exit(0)\n    policy = hdrs.get(\"content-security-policy\") or hdrs.get(\"content-security-policy-report-only\")\n    source = \"fetched from \" + url\nif not policy:\n    out(\"ERROR: provide 'policy' text or a 'url' that returns a Content-Security-Policy header\")\n    sys.exit(0)\ndirectives = {}\nfor part in policy.split(\";\"):\n    part = part.strip()\n    if not part:\n        continue\n    bits = part.split()\n    directives[bits[0].lower()] = [b.lower() for b in bits[1:]]\nfindings = []\ndef has_unsafe(vals, token):\n    return any(token in v for v in vals)\nfor d in (\"script-src\", \"default-src\"):\n    vals = directives.get(d)\n    if vals is None:\n        continue\n    if has_unsafe(vals, \"'unsafe-inline'\"):\n        findings.append(\"[HIGH] %s allows 'unsafe-inline' -> inline script XSS not mitigated\" % d)\n    if has_unsafe(vals, \"'unsafe-eval'\"):\n        findings.append(\"[HIGH] %s allows 'unsafe-eval' -> eval-based injection possible\" % d)\n    if \"*\" in vals:\n        findings.append(\"[HIGH] %s uses wildcard '*' -> any host may load scripts\" % d)\n    if any(v.startswith(\"data:\") for v in vals) or \"data:\" in vals:\n        findings.append(\"[MED] %s allows data: URIs -> can be abused for XSS\" % d)\n    if any(v.startswith(\"https:\") and len(v) <= 7 for v in vals) or \"https:\" in vals:\n        findings.append(\"[MED] %s allows the bare 'https:' scheme -> overly broad\" % d)\nif \"default-src\" not in directives:\n    findings.append(\"[MED] no default-src fallback -> unlisted resource types are unrestricted\")\nif \"object-src\" not in directives and \"default-src\" not in directives:\n    findings.append(\"[MED] no object-src 'none' -> plugin/object injection possible\")\nelif directives.get(\"object-src\") and \"'none'\" not in directives[\"object-src\"]:\n    findings.append(\"[LOW] object-src is not 'none'\")\nif \"base-uri\" not in directives:\n    findings.append(\"[MED] no base-uri -> <base> tag injection can hijack relative URLs\")\nif \"frame-ancestors\" not in directives:\n    findings.append(\"[LOW] no frame-ancestors -> relies on X-Frame-Options for clickjacking\")\nif \"report-uri\" not in directives and \"report-to\" not in directives:\n    findings.append(\"[INFO] no report-uri/report-to -> violations are not reported\")\nlines = [\"csp audit (%s)\" % source, \"\", \"Policy:\", \"  \" + policy.strip(), \"\", \"Directives parsed: %d\" % len(directives), \"\"]\nif findings:\n    lines.append(\"Findings:\")\n    lines += [\"  \" + f for f in findings]\nelse:\n    lines.append(\"No common CSP weaknesses detected.\")\nhighs = sum(1 for f in findings if f.startswith(\"[HIGH]\"))\nlines.append(\"\")\nlines.append(\"Summary: %d finding(s), %d high severity\" % (len(findings), highs))\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 90000
+  }
+}

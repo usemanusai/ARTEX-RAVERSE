@@ -1,0 +1,64 @@
+{
+  "key": "ffuf_fuzz",
+  "description": "Authorized content/parameter fuzzing with ffuf: URL must contain FUZZ (or /FUZZ is appended), wordlist resolved from /opt/wordlists, realistic User-Agent and bounded rate.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Target URL containing FUZZ, e.g. https://example.com/FUZZ"
+      },
+      "wordlist": {
+        "type": "string",
+        "description": "Wordlist name under /opt/wordlists or an allowed absolute path",
+        "default": "common.txt"
+      },
+      "match_codes": {
+        "type": "string",
+        "description": "HTTP match codes",
+        "default": "200,204,301,302,307,401,403"
+      },
+      "rate": {
+        "type": "integer",
+        "description": "Requests per second (1-500)",
+        "default": 50,
+        "minimum": 1,
+        "maximum": 100
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 300,
+        "minimum": 10,
+        "maximum": 1800
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Override User-Agent"
+      },
+      "threads": {
+        "type": "integer",
+        "default": 40,
+        "description": "Concurrent threads (1-200)"
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport os, re\n\ndata = params()\nurl = p(data, \"url\")\nwordlist = p(data, \"wordlist\", \"common.txt\") or \"common.txt\"\ncodes = p(data, \"match_codes\", \"200,204,301,302,307,401,403\") or \"200,204,301,302,307,401,403\"\nrate = int(p(data, \"rate\", 50) or 50)\ntimeout = int(p(data, \"timeout\", 300) or 300)\nua = p(data, \"user_agent\", UA_DEFAULT) or UA_DEFAULT\nif not url or not (url.startswith(\"http://\") or url.startswith(\"https://\")):\n    out(\"ERROR: url is required and must start with http:// or https://\")\n    sys.exit(0)\nif \"FUZZ\" not in url:\n    url = url.rstrip(\"/\") + \"/FUZZ\"\nif not re.match(r\"^[0-9,]+$\", codes):\n    out(\"ERROR: match_codes must be comma-separated integers\")\n    sys.exit(0)\nrate = max(1, min(500, rate))\nthreads = int(p(data, \"threads\", 40) or 40)\nthreads = max(1, min(200, threads))\nif os.path.isabs(wordlist):\n    if not (wordlist.startswith(\"/opt/wordlists/\") or wordlist.startswith(\"/workspace/\")):\n        out(\"ERROR: absolute wordlist must be under /opt/wordlists/ or /workspace/\")\n        sys.exit(0)\n    path = wordlist\nelse:\n    if not re.match(r\"^[A-Za-z0-9._-]+$\", wordlist):\n        out(\"ERROR: invalid wordlist name\")\n        sys.exit(0)\n    cands = [\"/opt/wordlists/\" + wordlist, \"/workspace/wordlists/\" + wordlist]\n    path = next((c for c in cands if os.path.isfile(c)), \"\")\nif not path or not os.path.isfile(path):\n    out(\"ERROR: wordlist not found (use wordlist_inventory to list available lists)\")\n    sys.exit(0)\nargs = [\"ffuf\", \"-u\", url, \"-w\", path, \"-mc\", codes, \"-rate\", str(rate), \"-t\", str(threads), \"-maxtime\", str(timeout), \"-s\", \"-H\", \"User-Agent: \" + ua]\nout(run(args, timeout=timeout) or \"(no matches)\")\n",
+    "timeout_ms": 300000
+  },
+  "timeout_ms": 330000
+}

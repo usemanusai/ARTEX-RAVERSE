@@ -1,0 +1,19 @@
+{
+  "mode": "direct",
+  "listen_host": "0.0.0.0",
+  "listen_port": 8790,
+  "token_env": "REDIRECTOR_TOKEN",
+  "agent_name": "redirector-1",
+  "audit_log": "/workspace/redirector-audit.jsonl",
+  "allow_private": false,
+  "scope_domains": ["example.com"],
+  "scope_cidrs": [],
+  "allowed_commands": ["nmap", "curl", "wget", "dig", "whois", "httpx", "nuclei", "ffuf", "subfinder", "katana", "sqlmap", "python3", "bash", "sh", "ls", "cat", "jq", "grep", "awk", "sed"],
+  "allow_shell": true,
+  "default_timeout_s": 30,
+  "max_output_bytes": 65536,
+  "verify_tls": true,
+  "use_env_proxy": false,
+  "tls_cert": "",
+  "tls_key": ""
+}

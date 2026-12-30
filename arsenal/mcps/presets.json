@@ -1,0 +1,126 @@
+[
+  {
+    "name": "neurosploit",
+    "transport": "stdio",
+    "command": "neurosploit-mcp",
+    "args": [],
+    "env": {},
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "rea",
+    "transport": "stdio",
+    "command": "/usr/local/bin/rea-task",
+    "args": [
+      "mcp"
+    ],
+    "env": {
+      "REA_JADX_HEAP_MIB": "2048"
+    },
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "ghidra-mcp",
+    "transport": "stdio",
+    "command": "ghidra-mcp",
+    "args": [],
+    "env": {},
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "radare2-mcp",
+    "transport": "stdio",
+    "command": "r2mcp",
+    "args": [],
+    "env": {},
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "frida-mcp",
+    "transport": "stdio",
+    "command": "frida-mcp",
+    "args": [],
+    "env": {},
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "burp-mcp",
+    "transport": "sse",
+    "url": "http://host.docker.internal:9876/sse",
+    "env": {},
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "metasploit-mcp",
+    "transport": "stdio",
+    "command": "msf-mcp",
+    "args": [],
+    "env": {},
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "c2-adapters",
+    "transport": "stdio",
+    "command": "python3",
+    "args": [
+      "/opt/artex-c2/c2_mcp_server.py"
+    ],
+    "env": {
+      "ARTEX_C2_CONFIG": "/opt/artex-c2/c2-config.json"
+    },
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "redirector",
+    "transport": "http",
+    "url": "http://host.docker.internal:8790/mcp",
+    "env": {
+      "Authorization": "Bearer REPLACE_ME"
+    },
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "redirector-relay",
+    "transport": "http",
+    "url": "http://host.docker.internal:8791/mcp",
+    "env": {
+      "Authorization": "Bearer REPLACE_ME",
+      "X-Redirector-Target": "redirector-1"
+    },
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 120
+  },
+  {
+    "name": "hexstrike",
+    "transport": "stdio",
+    "command": "python3",
+    "args": [
+      "/opt/hexstrike-ai/hexstrike_mcp.py",
+      "--server",
+      "http://127.0.0.1:8888"
+    ],
+    "env": {},
+    "enabled": false,
+    "insecure": false,
+    "timeout_seconds": 300
+  }
+]

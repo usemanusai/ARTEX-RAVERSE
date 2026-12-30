@@ -1,0 +1,53 @@
+{
+  "key": "payload_encode",
+  "description": "Encode or decode text for authorized payload testing: url, base64, base64url, hex, html, unicode and rot13.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string",
+        "description": "Text to transform"
+      },
+      "encoding": {
+        "type": "string",
+        "description": "Encoding",
+        "default": "url",
+        "enum": [
+          "url",
+          "base64",
+          "base64url",
+          "hex",
+          "html",
+          "unicode",
+          "rot13"
+        ]
+      },
+      "action": {
+        "type": "string",
+        "description": "encode or decode",
+        "default": "encode",
+        "enum": [
+          "encode",
+          "decode"
+        ]
+      }
+    },
+    "required": [
+      "text"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport urllib.parse, base64, binascii, html, codecs\n\ndata = params()\ntext = data.get(\"text\", \"\")\nif text is None:\n    text = \"\"\ntext = str(text)\nencoding = (p(data, \"encoding\", \"url\") or \"url\").lower()\naction = (p(data, \"action\", \"encode\") or \"encode\").lower()\nif encoding not in (\"url\",\"base64\",\"base64url\",\"hex\",\"html\",\"unicode\",\"rot13\"):\n    out(\"ERROR: encoding must be url, base64, base64url, hex, html, unicode or rot13\")\n    sys.exit(0)\ntry:\n    if encoding == \"url\":\n        res = urllib.parse.quote(text, safe=\"\") if action == \"encode\" else urllib.parse.unquote(text)\n    elif encoding == \"base64\":\n        res = base64.b64encode(text.encode()).decode() if action == \"encode\" else base64.b64decode(text + \"=\" * ((4 - len(text) % 4) % 4)).decode(\"utf-8\", \"replace\")\n    elif encoding == \"base64url\":\n        res = base64.urlsafe_b64encode(text.encode()).decode().rstrip(\"=\") if action == \"encode\" else base64.urlsafe_b64decode(text + \"=\" * ((4 - len(text) % 4) % 4)).decode(\"utf-8\", \"replace\")\n    elif encoding == \"hex\":\n        res = text.encode().hex() if action == \"encode\" else bytes.fromhex(text.replace(\" \", \"\")).decode(\"utf-8\", \"replace\")\n    elif encoding == \"html\":\n        res = html.escape(text) if action == \"encode\" else html.unescape(text)\n    elif encoding == \"unicode\":\n        res = text.encode(\"unicode_escape\").decode() if action == \"encode\" else text.encode().decode(\"unicode_escape\")\n    else:\n        res = codecs.encode(text, \"rot_13\")\n    out(res)\nexcept Exception as ex:\n    out(\"ERROR: %s\" % ex)\n",
+    "timeout_ms": 15000
+  }
+}

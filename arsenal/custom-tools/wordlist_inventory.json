@@ -1,0 +1,27 @@
+{
+  "key": "wordlist_inventory",
+  "description": "List bundled ARTEX wordlists under /opt/wordlists and workspace wordlists with sizes and line counts so fuzzing tools can pick a valid list.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Optional additional directory under /opt/wordlists or /workspace/wordlists to list"
+      }
+    }
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\n\ndata = params()\nextra = p(data, \"path\", \"\")\nroots = [\"/opt/wordlists\", \"/workspace/wordlists\"]\nif extra and extra.startswith((\"/opt/wordlists/\", \"/workspace/wordlists/\")) and os.path.isdir(extra):\n    roots.append(extra)\nlines = []\nfor root in roots:\n    if not os.path.isdir(root):\n        continue\n    lines.append(\"== %s ==\" % root)\n    for name in sorted(os.listdir(root)):\n        path = os.path.join(root, name)\n        if os.path.isfile(path):\n            try:\n                size = os.path.getsize(path)\n                with open(path, \"rb\") as f:\n                    count = sum(1 for _ in f)\n                lines.append(\"%s\\t%d bytes\\t%d lines\" % (name, size, count))\n            except Exception as ex:\n                lines.append(\"%s\\t(unreadable: %s)\" % (name, ex))\nif not lines:\n    lines.append(\"no wordlist directories found in this worker image\")\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 30000
+  }
+}

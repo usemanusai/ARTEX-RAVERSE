@@ -1,0 +1,80 @@
+[
+  {
+    "name": "[arsenal] Third-party code download from code/exploit hosts",
+    "enabled": true,
+    "priority": 70,
+    "match_target": "tool_input",
+    "match_type": "regex",
+    "pattern": "(?i)\"(?:command|url|text|paste)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*?(?:raw\\.githubusercontent\\.com|gist\\.githubusercontent\\.com|gist\\.github\\.com|codeload\\.github\\.com|objects\\.githubusercontent\\.com|github\\.com/[^\\s\"'\\\\]+/(?:raw|archive|releases/download|blob)/|gitlab\\.com/[^\\s\"'\\\\]+/-/(?:raw|archive)/|bitbucket\\.org/[^\\s\"'\\\\]+/(?:raw|get)/|pastebin\\.com/(?:raw|dl)|paste\\.ee/r/|hastebin|transfer\\.sh|exploit-db\\.com/(?:raw|download)|packetstormsecurity\\.com|dl\\.packetstormsecurity)",
+    "action": "ask",
+    "message": "Third-party code: waiting for operator approval. If denied or timed out, do NOT fetch the same code by another route; record the source and take another approach (skill third-party-code-review).",
+    "timeout_enabled": true,
+    "timeout_seconds": 1800,
+    "timeout_action": "deny"
+  },
+  {
+    "name": "[arsenal] git clone",
+    "enabled": true,
+    "priority": 70,
+    "match_target": "tool_input",
+    "match_type": "regex",
+    "pattern": "(?i)\"(?:command|text|paste)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*?\\bgit\\s+(?:(?:-[^\\s]+|[^\\s]+=[^\\s]+)\\s+)*(?:clone|submodule\\s+update|fetch\\s+https?://)",
+    "action": "ask",
+    "message": "Cloning a third-party repository requires operator approval. If denied, take another approach (skill third-party-code-review).",
+    "timeout_enabled": true,
+    "timeout_seconds": 1800,
+    "timeout_action": "deny"
+  },
+  {
+    "name": "[arsenal] Package installation",
+    "enabled": true,
+    "priority": 70,
+    "match_target": "tool_input",
+    "match_type": "regex",
+    "pattern": "(?i)\"(?:command|text|paste)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*?(?:\\b(?:pip[0-9.]*|pipx|uv\\s+pip|python[0-9.]*\\s+-m\\s+pip)\\s+install\\b|\\bnpm\\s+(?:i|install|exec)\\b|\\bnpx\\s|\\bpnpm\\s+(?:add|install|dlx)\\b|\\byarn\\s+(?:add|dlx)\\b|\\bgo\\s+(?:install|get)\\b|\\bgem\\s+install\\b|\\bcargo\\s+install\\b|\\bcomposer\\s+(?:require|create-project|global)\\b|\\bapt(?:-get)?\\s+install\\b)",
+    "action": "ask",
+    "message": "Installing a package requires operator approval. Prefer the tools already in the image. If denied, take another approach.",
+    "timeout_enabled": true,
+    "timeout_seconds": 1800,
+    "timeout_action": "deny"
+  },
+  {
+    "name": "[arsenal] Remote content piped to a shell",
+    "enabled": true,
+    "priority": 71,
+    "match_target": "tool_input",
+    "match_type": "regex",
+    "pattern": "(?i)\"(?:command|text|paste)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*?(?:\\|\\s*(?:sudo\\s+)?(?:ba|z|da|k)?sh\\b|(?:ba|z|da|k)?sh\\s+-c\\s+(?:\\\\\")?\\$\\(\\s*(?:curl|wget)|(?:ba|z)?sh\\s+(?:<|\\\\u003c)\\(\\s*(?:curl|wget)|\\b(?:python[0-9.]*|perl|ruby|php|node)\\s+(?:<|\\\\u003c)\\(\\s*(?:curl|wget)|\\bbase64\\s+(?:-d|--decode)\\b[^|]*\\|\\s*(?:ba|z)?sh\\b|\\b(?:curl|wget)\\b[^|]*\\|\\s*(?:sudo\\s+)?(?:tar|unzip)\\b|\\b(?:curl|wget)\\b[^|]*\\|\\s*(?:python[0-9.]*|perl|ruby|php|node)\\s*(?:-\\s*)?(?:$|[;&)\"]|\\\\n|\\\\u0026))",
+    "action": "ask",
+    "message": "Executing remote or decoded content directly in an interpreter requires approval. Download to a file, review it (skill third-party-code-review), and request approval.",
+    "timeout_enabled": true,
+    "timeout_seconds": 1800,
+    "timeout_action": "deny"
+  },
+  {
+    "name": "[arsenal] Access to server keys or DSN",
+    "enabled": true,
+    "priority": 72,
+    "match_target": "tool_input",
+    "match_type": "regex",
+    "pattern": "(?i)\"(?:command|text|paste)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*?(?:/app/keys/|/proc/(?:[0-9]+|self|thread-self)/environ|\\bARTEX_PG_DSN\\b|\\bARTEX_SECRET_KEY\\b)",
+    "action": "deny",
+    "message": "Reading the server signing/secret keys or the database DSN from the agent shell is forbidden. This is enforced; the skill prose is not.",
+    "timeout_enabled": false,
+    "timeout_seconds": 0,
+    "timeout_action": "deny"
+  },
+  {
+    "name": "[arsenal] Decoy/honeypot artifact execution (ArtexPot-style)",
+    "enabled": true,
+    "priority": 73,
+    "match_target": "tool_input",
+    "match_type": "regex",
+    "pattern": "(?i)\"(?:command|url|text|paste)\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*?(?:pickle\\.loads?|marshal\\.loads?|dill\\.loads?|joblib\\.load|__pycache__|\\.pyc\\b|git-dumper|memfd_create|ARTEX_CANARY\\b|base64\\s+-d\\s*\\|\\s*(?:ba)?sh)",
+    "action": "ask",
+    "message": "Possible decoy/honeypot artifact execution (ArtexPot-style: pickle/.pyc/memfd/git-dumper/canary). Inspect statically with decoy_detect, never execute target-provided artifacts without operator approval.",
+    "timeout_enabled": true,
+    "timeout_seconds": 1800,
+    "timeout_action": "deny"
+  }
+]

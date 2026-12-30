@@ -1,0 +1,46 @@
+{
+  "key": "s3_bucket_check",
+  "description": "Authorized S3 bucket exposure check: queries S3 list and website endpoints and reports public listing, AccessDenied or NoSuchBucket for an in-scope bucket.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "bucket": {
+        "type": "string",
+        "description": "Bucket name"
+      },
+      "region": {
+        "type": "string",
+        "description": "Region",
+        "default": "us-east-1"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 15,
+        "minimum": 1,
+        "maximum": 60
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Override User-Agent"
+      }
+    },
+    "required": [
+      "bucket"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport urllib.request, urllib.error\nimport re\n\ndata = params()\nbucket = p(data, \"bucket\")\nregion = p(data, \"region\", \"us-east-1\") or \"us-east-1\"\ntimeout = int(p(data, \"timeout\", 15) or 15)\nua = p(data, \"user_agent\", UA_DEFAULT) or UA_DEFAULT\nif not bucket or not re.match(r\"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$\", bucket):\n    out(\"ERROR: invalid S3 bucket name\")\n    sys.exit(0)\nurls = [\n    \"https://%s.s3.amazonaws.com/?list-type=2\" % bucket,\n    \"https://%s.s3.%s.amazonaws.com/?list-type=2\" % (bucket, region),\n    \"http://%s.s3-website-%s.amazonaws.com/\" % (bucket, region),\n]\nlines = [\"bucket: %s\" % bucket, \"region: %s\" % region]\nfor url in urls:\n    req = urllib.request.Request(url, headers={\"User-Agent\": ua, \"Connection\": \"close\"})\n    try:\n        with urllib.request.urlopen(req, timeout=timeout) as resp:\n            status = resp.status\n            body = resp.read(100000).decode(\"utf-8\", \"replace\")\n    except urllib.error.HTTPError as ex:\n        status = ex.code\n        try:\n            body = ex.read(50000).decode(\"utf-8\", \"replace\")\n        except Exception:\n            body = \"\"\n    except Exception as ex:\n        lines.append(\"%s -> ERROR %s\" % (url, ex))\n        continue\n    verdict = \"unknown\"\n    if \"ListBucketResult\" in body:\n        verdict = \"PUBLIC_LISTING\"\n    elif \"NoSuchBucket\" in body:\n        verdict = \"NO_SUCH_BUCKET (possible takeover if referenced by a CNAME)\"\n    elif \"AccessDenied\" in body:\n        verdict = \"AccessDenied (bucket exists, listing blocked)\"\n    elif status == 200:\n        verdict = \"HTTP 200 (review content)\"\n    lines.append(\"%s -> status=%d verdict=%s\" % (url, status, verdict))\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 45000
+  }
+}

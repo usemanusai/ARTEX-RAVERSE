@@ -1,0 +1,17 @@
+{
+  "mode": "reverse",
+  "relay_url": "https://artex-relay.example.com:8791",
+  "agent_name": "redirector-1",
+  "token_env": "REDIRECTOR_AGENT_TOKEN",
+  "relay_token_env": "REDIRECTOR_AGENT_TOKEN",
+  "audit_log": "/workspace/redirector-audit.jsonl",
+  "allow_private": false,
+  "scope_domains": ["example.com"],
+  "scope_cidrs": [],
+  "allowed_commands": ["nmap", "curl", "wget", "dig", "whois", "httpx", "nuclei", "ffuf", "subfinder", "katana", "sqlmap", "python3", "bash", "sh", "ls", "cat", "jq", "grep", "awk", "sed"],
+  "allow_shell": true,
+  "default_timeout_s": 30,
+  "max_output_bytes": 65536,
+  "verify_tls": true,
+  "use_env_proxy": false
+}

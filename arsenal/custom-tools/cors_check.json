@@ -1,0 +1,46 @@
+{
+  "key": "cors_check",
+  "description": "Authorized CORS configuration check: sends one GET with an Origin header and reports ACAO/ACAC/Vary plus whether credentialed cross-origin access appears allowed.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Target URL (http/https)"
+      },
+      "origin": {
+        "type": "string",
+        "description": "Origin to test",
+        "default": "https://evil.example"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 15,
+        "minimum": 1,
+        "maximum": 120
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Override User-Agent"
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport urllib.request, urllib.error\n\ndata = params()\nurl = p(data, \"url\")\norigin = p(data, \"origin\", \"https://evil.example\") or \"https://evil.example\"\ntimeout = int(p(data, \"timeout\", 15) or 15)\nua = p(data, \"user_agent\", UA_DEFAULT) or UA_DEFAULT\nif not url or not (url.startswith(\"http://\") or url.startswith(\"https://\")):\n    out(\"ERROR: url is required and must start with http:// or https://\")\n    sys.exit(0)\nclass NoRedirect(urllib.request.HTTPRedirectHandler):\n    def redirect_request(self, req, fp, code, msg, headers, newurl):\n        return None\nopener = urllib.request.build_opener(NoRedirect())\nreq = urllib.request.Request(url, method=\"GET\", headers={\"User-Agent\": ua, \"Origin\": origin, \"Accept\": \"*/*\", \"Connection\": \"close\"})\ntry:\n    resp = opener.open(req, timeout=timeout)\n    status, hdrs = resp.status, resp.headers\nexcept urllib.error.HTTPError as ex:\n    status, hdrs = ex.code, ex.headers\nexcept Exception as ex:\n    out(\"ERROR: request failed: %s\" % ex)\n    sys.exit(0)\nacao = hdrs.get(\"Access-Control-Allow-Origin\", \"\")\nacac = hdrs.get(\"Access-Control-Allow-Credentials\", \"\")\nvary = hdrs.get(\"Vary\", \"\")\nif acao == origin and acac.lower() == \"true\":\n    verdict = \"CREDENTIALED_ORIGIN_REFLECTION\"\nelif acao == \"*\" and acac.lower() == \"true\":\n    verdict = \"INVALID_WILDCARD_WITH_CREDENTIALS\"\nelif acao == origin:\n    verdict = \"ORIGIN_REFLECTED\"\nelif acao == \"*\":\n    verdict = \"WILDCARD\"\nelse:\n    verdict = \"NO_CORS_GRANT\"\nout(\"url: %s\\nstatus: %d\\ntested_origin: %s\\naccess-control-allow-origin: %s\\naccess-control-allow-credentials: %s\\nvary: %s\\nverdict: %s\" % (url, status, origin, acao or \"(none)\", acac or \"(none)\", vary or \"(none)\", verdict))\n",
+    "timeout_ms": 30000
+  }
+}

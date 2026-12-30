@@ -1,0 +1,52 @@
+{
+  "rea": {
+    "image": "artex-mcp-rea:local",
+    "command": "/usr/local/bin/rea-task",
+    "args": ["mcp"],
+    "env": {"REA_JADX_HEAP_MIB": "2048"},
+    "memory_mib": 4096
+  },
+  "neurosploit": {
+    "image": "artex-mcp-neurosploit:local",
+    "command": "/usr/local/bin/neurosploit-mcp",
+    "args": [],
+    "memory_mib": 4096
+  },
+  "ida-pro-mcp": {
+    "image": "artex-mcp-ida:local",
+    "command": "/usr/local/bin/ida-pro-mcp",
+    "args": [],
+    "memory_mib": 4096
+  },
+  "ghidra-mcp": {
+    "image": "artex-mcp-ghidra:local",
+    "command": "/usr/local/bin/ghidra-mcp",
+    "args": [],
+    "memory_mib": 4096
+  },
+  "radare2-mcp": {
+    "image": "artex-mcp-radare2:local",
+    "command": "/usr/local/bin/r2mcp",
+    "args": [],
+    "memory_mib": 2048
+  },
+  "binaryninja-mcp": {
+    "image": "artex-mcp-binaryninja:local",
+    "command": "/usr/local/bin/binaryninja-mcp",
+    "args": [],
+    "memory_mib": 4096
+  },
+  "frida-mcp": {
+    "image": "artex-mcp-frida:local",
+    "command": "/usr/local/bin/frida-mcp",
+    "args": [],
+    "memory_mib": 2048
+  },
+  "c2-adapters": {
+    "image": "artex-c2-adapters:local",
+    "command": "/usr/local/bin/python3",
+    "args": ["/opt/artex-c2/c2_mcp_server.py"],
+    "env": {"ARTEX_C2_CONFIG": "/opt/artex-c2/c2-config.json"},
+    "memory_mib": 1024
+  }
+}

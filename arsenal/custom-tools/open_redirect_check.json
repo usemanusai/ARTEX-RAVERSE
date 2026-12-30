@@ -1,0 +1,46 @@
+{
+  "key": "open_redirect_check",
+  "description": "Authorized open-redirect lead check: tests common redirect payloads on a query parameter and inspects Location/body/meta-refresh without following redirects.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Target URL (http/https), may include other query params"
+      },
+      "param": {
+        "type": "string",
+        "description": "Redirect parameter name to test"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 60
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Override User-Agent"
+      }
+    },
+    "required": [
+      "url",
+      "param"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport urllib.request, urllib.error, urllib.parse, re\n\ndata = params()\nurl = p(data, \"url\")\nparam = p(data, \"param\")\ntimeout = int(p(data, \"timeout\", 10) or 10)\nua = p(data, \"user_agent\", UA_DEFAULT) or UA_DEFAULT\nif not url or not (url.startswith(\"http://\") or url.startswith(\"https://\")):\n    out(\"ERROR: url is required and must start with http:// or https://\")\n    sys.exit(0)\nif not param or not re.match(r\"^[A-Za-z0-9_.\\[\\]-]+$\", param):\n    out(\"ERROR: param is required and must be a simple parameter name\")\n    sys.exit(0)\nclass NoRedirect(urllib.request.HTTPRedirectHandler):\n    def redirect_request(self, req, fp, code, msg, headers, newurl):\n        return None\nopener = urllib.request.build_opener(NoRedirect())\npayloads = [\"https://evil.example\", \"//evil.example\", \"https://evil.example/%2f..\", \"/\\\\evil.example\", \"javascript:alert(1)\", \"data:text/html,<script>alert(1)</script>\"]\nlines = [\"url: %s\" % url, \"param: %s\" % param]\nfor pl in payloads:\n    parsed = urllib.parse.urlsplit(url)\n    q = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))\n    q[param] = pl\n    target = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(q), parsed.fragment))\n    req = urllib.request.Request(target, headers={\"User-Agent\": ua, \"Connection\": \"close\"})\n    try:\n        resp = opener.open(req, timeout=timeout)\n        status, hdrs, body = resp.status, resp.headers, resp.read(100000).decode(\"utf-8\", \"replace\")\n    except urllib.error.HTTPError as ex:\n        status, hdrs = ex.code, ex.headers\n        try:\n            body = ex.read(100000).decode(\"utf-8\", \"replace\")\n        except Exception:\n            body = \"\"\n    except Exception as ex:\n        lines.append(\"payload=%s ERROR=%s\" % (pl, ex))\n        continue\n    loc = hdrs.get(\"Location\", \"\")\n    external = bool(loc) and (\"evil.example\" in loc or loc.lower().startswith((\"javascript:\", \"data:\")))\n    meta = re.search(r'http-equiv=[\"\\']?refresh[\"\\']?[^>]+url=([^\"\\'> ]+)', body, re.I)\n    meta_hit = bool(meta and \"evil.example\" in meta.group(1))\n    body_hit = \"evil.example\" in body and (\"location\" in body.lower() or \"redirect\" in body.lower())\n    lines.append(\"payload=%s status=%d location=%s external=%s meta_refresh=%s body_hint=%s\" % (pl, status, loc[:200], external, meta_hit, body_hit))\n    if external or meta_hit or body_hit:\n        lines.append(\"  LEAD: open redirect candidate; verify with a controlled domain and impact\")\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 45000
+  }
+}

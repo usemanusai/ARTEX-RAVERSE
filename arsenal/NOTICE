@@ -1,0 +1,29 @@
+ARTEX Arsenal Kit — combined distribution
+==========================================
+
+This repository combines two separately-authored works in one checkout:
+
+1. ARTEX platform — under artex/
+   License: GNU AGPL-3.0-or-later (see artex/LICENSE)
+   Upstream: https://github.com/BaaRai/ARTEX
+
+2. ARTEX Arsenal Kit — everything outside artex/
+   (skills, custom-tools, mcps, c2, redirector, rules, presets, scripts,
+   docs, installers)
+   Original author: Joas A Santos, under the MIT license
+   (preserved verbatim in LICENSE-ARSENAL-KIT-MIT.txt)
+
+Effective license of the combined work
+---------------------------------------
+Because the AGPL-3.0 ARTEX platform is bundled and redistributed here, the
+repository as a whole is distributed under AGPL-3.0-or-later (see LICENSE).
+AGPL-3.0 is strong, network-aware copyleft: if you run a modified version to
+provide a service over a network, you must make the corresponding source of
+your modified version available to its users.
+
+The MIT-licensed kit files may still be reused under MIT terms when taken in
+isolation, with the MIT copyright notice retained. Their distribution as part
+of this combined repository is governed by AGPL-3.0.
+
+Nothing here grants authorization to test any system. Use only against targets
+you own or have explicit written permission to assess.

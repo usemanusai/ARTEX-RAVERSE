@@ -1,0 +1,148 @@
+# ARTEX Arsenal Kit — sandbox compose
+#
+# Authorized security testing only.
+#
+# Dev / test (fast, pure-stdlib "slim" image):
+#   docker compose build kit
+#   docker compose run --rm kit          # validate + run the full test suite
+#   docker compose run --rm shell        # interactive shell in the sandbox
+#
+# Full toolbox ("full" image: nmap, sqlmap, whois, dig, nuclei, httpx,
+# subfinder, ffuf, katana):
+#   docker compose build kit-full
+#   docker compose run --rm shell-full   # shell with all the CLI tools on PATH
+#
+# Optional redirector/relay servers (behind the "servers" profile so a plain
+# `up` never exposes them). Ports bind to 127.0.0.1 only. Supply tokens in
+# docker/.env (copy docker/.env.example) and set your authorized scope in
+# docker/redirector-config.json / docker/relay-config.json first:
+#   docker compose --profile servers up relay redirector
+
+services:
+  # --- slim (pure stdlib) ----------------------------------------------------
+  # Default: validate the kit, then run the stdlib unittest suite.
+  kit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: slim
+    image: artex-arsenal-kit:slim
+    init: true
+
+  # Interactive shell for poking at the kit (scripts/artex_kit.py, tools, ...).
+  shell:
+    image: artex-arsenal-kit:slim
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: slim
+    init: true
+    stdin_open: true
+    tty: true
+    command: ["bash"]
+
+  # --- full (slim + wrapped CLI tools) --------------------------------------
+  kit-full:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: full
+    image: artex-arsenal-kit:full
+    init: true
+    # Prove the toolchain is present as well as the kit.
+    command:
+      - "sh"
+      - "-c"
+      - "python /app/scripts/artex_kit.py validate && for t in nmap sqlmap whois dig nuclei httpx dnsx subfinder katana ffuf dalfox nikto wafw00f dnsrecon sslscan sslyze testssl.sh; do printf '%-12s ' \"$$t\"; command -v \"$$t\" || echo MISSING; done"
+
+  shell-full:
+    image: artex-arsenal-kit:full
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: full
+    init: true
+    stdin_open: true
+    tty: true
+    command: ["bash"]
+
+  # --- UAT attack-simulation (profile: uat) ----------------------------------
+  # One-command pre-prod gate. Point TARGET at a host/URL you are AUTHORIZED to
+  # test (your UAT environment). Non-destructive by default; set UAT_ACTIVE=1
+  # to enable active injection/XSS probes. Reports land in ./docker/reports.
+  #   TARGET=https://uat.example.com docker compose --profile uat run --rm uat
+  uat:
+    image: artex-arsenal-kit:full
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: full
+    profiles: ["uat"]
+    init: true
+    environment:
+      TARGET: "${TARGET:-}"
+      UAT_ACTIVE: "${UAT_ACTIVE:-0}"
+      UAT_CONFIRM: "${UAT_CONFIRM:-}"
+    volumes:
+      - ./docker/reports:/workspace/reports
+    command: ["bash", "/app/scripts/uat_scan.sh"]
+
+  # OWASP ZAP baseline/full scanner (official image). Writes to ./docker/reports.
+  #   TARGET=https://uat.example.com docker compose --profile uat run --rm zap \
+  #     zap-baseline.py -t "$TARGET" -r zap-report.html
+  zap:
+    image: ghcr.io/zaproxy/zaproxy:stable
+    profiles: ["uat"]
+    init: true
+    volumes:
+      - ./docker/reports:/zap/wrk:rw
+    command: ["zap-baseline.py", "-t", "${TARGET:-https://example.com}", "-r", "zap-report.html"]
+
+  # --- Optional servers (profile: servers), built on the full image ----------
+  redirector:
+    image: artex-arsenal-kit:full
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: full
+    profiles: ["servers"]
+    init: true
+    env_file:
+      - docker/.env
+    environment:
+      REDIRECTOR_CONFIG: /workspace/redirector-config.json
+    volumes:
+      - ./docker/redirector-config.json:/workspace/redirector-config.json:ro
+    ports:
+      - "127.0.0.1:8790:8790"
+    command: ["python", "/app/redirector/agent.py", "--config", "/workspace/redirector-config.json"]
+    healthcheck:
+      test: ["CMD", "sh", "-c", "code=$$(python -c \"import urllib.request as u;r=u.urlopen('http://127.0.0.1:8790/status',timeout=3)\" 2>&1; echo $$?); test \"$$code\" = 0 -o \"$$code\" = 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 3s
+
+  relay:
+    image: artex-arsenal-kit:full
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: full
+    profiles: ["servers"]
+    init: true
+    env_file:
+      - docker/.env
+    environment:
+      REDIRECTOR_RELAY_CONFIG: /workspace/relay-config.json
+    volumes:
+      - ./docker/relay-config.json:/workspace/relay-config.json:ro
+    ports:
+      - "127.0.0.1:8791:8791"
+    command: ["python", "/app/redirector/relay.py", "--config", "/workspace/relay-config.json"]
+    healthcheck:
+      test: ["CMD", "sh", "-c", "python -c \"import socket;socket.create_connection(('127.0.0.1',8791),3).close()\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 3s
