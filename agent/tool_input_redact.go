@@ -32,6 +32,13 @@ func redactJSONSecrets(v any) bool {
 	case map[string]any:
 		for k, val := range x {
 			if isSecretToolArg(k) {
+				switch val.(type) {
+				case map[string]any, []any:
+					if redactJSONSecrets(val) {
+						changed = true
+					}
+					continue
+				}
 				if val != nil {
 					x[k] = "[REDACTED]"
 					changed = true

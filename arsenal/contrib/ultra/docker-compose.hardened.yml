@@ -1,0 +1,24 @@
+# Optional hardening overlay for the artex service. Use it explicitly:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
+#
+# It is NOT the default because every flag here changes what the container can do:
+# a tool that needs to write somewhere outside the mounted volumes will fail until
+# that path is added to `tmpfs` or a volume. That is the point, but it is a
+# deliberate operator choice rather than a silent behaviour change.
+services:
+  artex:
+    read_only: true
+    # The app writes run state under /app/data (mounted) and scratch files under
+    # /tmp. Everything else is read-only.
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    # The agent's shell needs no Linux capabilities: it runs ordinary userland
+    # tools, not privileged syscalls.
+    cap_drop:
+      - ALL
+    # Do not add /var/run/docker.sock here. Mounting it would let a target-induced
+    # command control the host's container runtime — the exact host escape the
+    # risk engine blocks at the policy layer.

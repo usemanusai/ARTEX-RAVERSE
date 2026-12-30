@@ -1,0 +1,55 @@
+{
+  "key": "xss_reflection_check",
+  "description": "Authorized XSS reflection lead check: sends marker payloads to one parameter and reports raw (unescaped) vs escaped reflection with a response snippet.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Target URL (http/https)"
+      },
+      "param": {
+        "type": "string",
+        "description": "Parameter name"
+      },
+      "method": {
+        "type": "string",
+        "description": "HTTP method",
+        "default": "GET",
+        "enum": [
+          "GET",
+          "POST"
+        ]
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 60
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Override User-Agent"
+      }
+    },
+    "required": [
+      "url",
+      "param"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport urllib.request, urllib.error, urllib.parse\nimport re\n\ndata = params()\nurl = p(data, \"url\")\nparam = p(data, \"param\")\nmethod = (p(data, \"method\", \"GET\") or \"GET\").upper()\ntimeout = int(p(data, \"timeout\", 10) or 10)\nua = p(data, \"user_agent\", UA_DEFAULT) or UA_DEFAULT\nif not url or not (url.startswith(\"http://\") or url.startswith(\"https://\")):\n    out(\"ERROR: url is required and must start with http:// or https://\")\n    sys.exit(0)\nif not param or not re.match(r\"^[A-Za-z0-9_.\\[\\]-]+$\", param):\n    out(\"ERROR: param is required and must be a simple parameter name\")\n    sys.exit(0)\npayloads = [\"xss<svg/onload=alert(1)>\", \"\\\"><script>alert(1)</script>\", \"\\'><img src=x onerror=alert(1)>\", \"xssprobe'\\\"<b>mark</b>\"]\ndef send(value):\n    if method == \"POST\":\n        body = urllib.parse.urlencode({param: value}).encode()\n        req = urllib.request.Request(url, data=body, method=\"POST\", headers={\"User-Agent\": ua, \"Content-Type\": \"application/x-www-form-urlencoded\", \"Connection\": \"close\"})\n    else:\n        parsed = urllib.parse.urlsplit(url)\n        q = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))\n        q[param] = value\n        target = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(q), parsed.fragment))\n        req = urllib.request.Request(target, headers={\"User-Agent\": ua, \"Connection\": \"close\"})\n    try:\n        with urllib.request.urlopen(req, timeout=timeout) as resp:\n            return resp.status, resp.read(200000).decode(\"utf-8\", \"replace\")\n    except urllib.error.HTTPError as ex:\n        return ex.code, ex.read(200000).decode(\"utf-8\", \"replace\")\n    except Exception as ex:\n        return 0, \"ERROR: %s\" % ex\nlines = [\"url: %s\" % url, \"param: %s\" % param, \"method: %s\" % method]\nfor pl in payloads:\n    st, body = send(pl)\n    raw = pl in body\n    escaped = (\"&lt;\" in body and \"&gt;\" in body) or \"&#60;\" in body or \"&#x3c;\" in body.lower()\n    snippet = \"\"\n    idx = body.find(pl[:12]) if pl[:12] in body else -1\n    if idx < 0:\n        idx = body.find(\"xssprobe\") if \"xssprobe\" in body else -1\n    if idx >= 0:\n        snippet = body[max(0, idx - 60): idx + len(pl) + 60].replace(\"\\n\", \" \")\n    lines.append(\"payload=%s status=%d raw_reflection=%s escaped_hint=%s\" % (pl, st, raw, escaped))\n    if snippet:\n        lines.append(\"  snippet: \" + snippet[:240])\n    if raw:\n        lines.append(\"  LEAD: unescaped reflection candidate; confirm execution context/CSP before reporting\")\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 45000
+  }
+}

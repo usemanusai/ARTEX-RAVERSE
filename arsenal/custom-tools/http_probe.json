@@ -1,0 +1,61 @@
+{
+  "key": "http_probe",
+  "description": "Authorized HTTP probe with a realistic browser User-Agent: status, headers, security-header audit, title, body size and optional redirect/insecure control. Reads at most 200 KB.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Target URL (http/https)"
+      },
+      "method": {
+        "type": "string",
+        "description": "HTTP method",
+        "default": "GET",
+        "enum": [
+          "GET",
+          "HEAD",
+          "OPTIONS"
+        ]
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 15,
+        "minimum": 1,
+        "maximum": 120
+      },
+      "follow_redirects": {
+        "type": "boolean",
+        "description": "Follow redirects",
+        "default": true
+      },
+      "insecure": {
+        "type": "boolean",
+        "description": "Ignore TLS certificate errors",
+        "default": false
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Override User-Agent"
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport urllib.request, urllib.error, ssl, re, json\n\ndata = params()\nurl = p(data, \"url\")\nmethod = (p(data, \"method\", \"GET\") or \"GET\").upper()\ntimeout = int(p(data, \"timeout\", 15) or 15)\nfollow = boolp(data, \"follow_redirects\", True)\ninsecure = boolp(data, \"insecure\", False)\nua = p(data, \"user_agent\", UA_DEFAULT) or UA_DEFAULT\nif not url or not (url.startswith(\"http://\") or url.startswith(\"https://\")):\n    out(\"ERROR: url is required and must start with http:// or https://\")\n    sys.exit(0)\nif method not in (\"GET\",\"HEAD\",\"OPTIONS\"):\n    out(\"ERROR: method must be GET, HEAD or OPTIONS\")\n    sys.exit(0)\nclass NoRedirect(urllib.request.HTTPRedirectHandler):\n    def redirect_request(self, req, fp, code, msg, headers, newurl):\n        return None\nhandlers = []\nif not follow:\n    handlers.append(NoRedirect())\nif insecure:\n    ctx = ssl._create_unverified_context()\n    handlers.append(urllib.request.HTTPSHandler(context=ctx))\nopener = urllib.request.build_opener(*handlers)\nreq = urllib.request.Request(url, method=method, headers={\"User-Agent\": ua, \"Accept\": \"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\", \"Accept-Language\": \"en-US,en;q=0.9\", \"Accept-Encoding\": \"identity\", \"Connection\": \"close\"})\ntry:\n    resp = opener.open(req, timeout=timeout)\n    status = resp.status\n    hdrs = resp.headers\n    final_url = resp.geturl()\n    body = resp.read(200000) if method != \"HEAD\" else b\"\"\nexcept urllib.error.HTTPError as ex:\n    status = ex.code\n    hdrs = ex.headers\n    final_url = url\n    body = ex.read(200000) if method != \"HEAD\" else b\"\"\nexcept Exception as ex:\n    out(\"ERROR: request failed: %s\" % ex)\n    sys.exit(0)\ntext = body.decode(\"utf-8\", \"replace\")\nm = re.search(r\"<title[^>]*>(.*?)</title>\", text, re.I | re.S)\ntitle = re.sub(r\"\\s+\", \" \", m.group(1)).strip()[:200] if m else \"\"\nsecurity = [\"strict-transport-security\", \"content-security-policy\", \"x-frame-options\", \"x-content-type-options\", \"referrer-policy\", \"permissions-policy\"]\nmissing = [h for h in security if h not in {k.lower() for k in hdrs.keys()}]\nlines = [\"url: %s\" % final_url, \"status: %d\" % status, \"title: %s\" % title, \"body_bytes_read: %d\" % len(body), \"missing_security_headers: %s\" % (\", \".join(missing) if missing else \"none\")]\nfor k, v in hdrs.items():\n    lines.append(\"header: %s: %s\" % (k, v))\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 60000
+  }
+}

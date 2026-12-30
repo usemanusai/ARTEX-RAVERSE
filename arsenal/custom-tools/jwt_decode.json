@@ -1,0 +1,30 @@
+{
+  "key": "jwt_decode",
+  "description": "Decode a JWT header and payload (no signature verification) and report algorithm, claims and expiry status for authorized token testing.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "token": {
+        "type": "string",
+        "description": "JWT string (with or without Bearer prefix)"
+      }
+    },
+    "required": [
+      "token"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport base64, json, datetime\n\ndata = params()\ntoken = p(data, \"token\") or \"\"\nif token.lower().startswith(\"bearer \"):\n    token = token[7:].strip()\nparts = token.split(\".\")\nif len(parts) < 2:\n    out(\"ERROR: not a JWT (expected header.payload.signature)\")\n    sys.exit(0)\ndef b64d(seg):\n    pad = \"=\" * ((4 - len(seg) % 4) % 4)\n    return base64.urlsafe_b64decode((seg + pad).encode()).decode(\"utf-8\", \"replace\")\ntry:\n    header = json.loads(b64d(parts[0]))\n    payload = json.loads(b64d(parts[1]))\nexcept Exception as ex:\n    out(\"ERROR: could not decode JWT: %s\" % ex)\n    sys.exit(0)\ndef ts(v):\n    try:\n        return datetime.datetime.fromtimestamp(int(v), datetime.timezone.utc).strftime(\"%Y-%m-%dT%H:%M:%SZ\")\n    except Exception:\n        return None\nlines = [\"header: \" + json.dumps(header, ensure_ascii=False), \"payload: \" + json.dumps(payload, ensure_ascii=False), \"signature_present: %s\" % (\"yes\" if len(parts) > 2 and parts[2] else \"no\")]\nnow = datetime.datetime.now(datetime.timezone.utc).timestamp()\nif \"exp\" in payload:\n    exp = ts(payload[\"exp\"])\n    lines.append(\"exp: %s (%s)\" % (exp, \"EXPIRED\" if isinstance(payload[\"exp\"], (int, float)) and payload[\"exp\"] < now else \"valid\"))\nif \"iat\" in payload:\n    lines.append(\"iat: %s\" % ts(payload[\"iat\"]))\nif \"nbf\" in payload:\n    lines.append(\"nbf: %s\" % ts(payload[\"nbf\"]))\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 15000
+  }
+}

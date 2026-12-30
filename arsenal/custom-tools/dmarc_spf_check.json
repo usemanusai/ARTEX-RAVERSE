@@ -1,0 +1,39 @@
+{
+  "key": "dmarc_spf_check",
+  "description": "Check a domain's email-authentication posture (SPF, DMARC, optional DKIM selector) via DNS-over-HTTPS and grade spoofing exposure. Passive DNS TXT lookups only.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "domain": {
+        "type": "string",
+        "description": "Domain to check (e.g. example.com)"
+      },
+      "dkim_selector": {
+        "type": "string",
+        "description": "Optional DKIM selector to probe (e.g. default, google)"
+      },
+      "resolver": {
+        "type": "string",
+        "description": "DoH resolver JSON endpoint",
+        "default": "https://dns.google/resolve"
+      }
+    },
+    "required": [
+      "domain"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\nUA = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\nimport urllib.request, urllib.parse\ndata = params()\ndomain = p(data, \"domain\")\nresolver = p(data, \"resolver\", \"https://dns.google/resolve\") or \"https://dns.google/resolve\"\nselector = p(data, \"dkim_selector\")\nif not domain:\n    out(\"ERROR: domain is required\")\n    sys.exit(0)\ndomain = domain.strip().strip(\".\").lower()\ndef txt(name):\n    q = resolver + \"?\" + urllib.parse.urlencode({\"name\": name, \"type\": \"TXT\"})\n    req = urllib.request.Request(q, headers={\"User-Agent\": UA, \"Accept\": \"application/dns-json\"})\n    try:\n        r = urllib.request.urlopen(req, timeout=15)\n        j = json.loads(r.read().decode(\"utf-8\", \"replace\"))\n    except Exception as ex:\n        return None, \"lookup error: %s\" % ex\n    ans = j.get(\"Answer\") or []\n    recs = [a.get(\"data\", \"\").strip('\"').replace('\" \"', \"\") for a in ans if a.get(\"type\") == 16]\n    return recs, None\nlines = [\"email auth posture for %s (resolver=%s)\" % (domain, resolver), \"\"]\nfindings = []\n# SPF\nspf_recs, err = txt(domain)\nspf = [r for r in (spf_recs or []) if r.lower().startswith(\"v=spf1\")]\nif err:\n    lines.append(\"SPF: %s\" % err)\nelif not spf:\n    lines.append(\"SPF: [-] none found\")\n    findings.append(\"[HIGH] no SPF record -> sender spoofing is easier\")\nelse:\n    rec = spf[0]\n    lines.append(\"SPF: [+] \" + rec)\n    if len(spf) > 1:\n        findings.append(\"[HIGH] multiple SPF records -> invalid per RFC 7208\")\n    all_mech = rec.strip().split()[-1].lower()\n    if all_mech == \"-all\":\n        lines.append(\"  policy: -all (hard fail, strongest)\")\n    elif all_mech == \"~all\":\n        lines.append(\"  policy: ~all (soft fail)\")\n        findings.append(\"[LOW] SPF uses ~all (soft fail) rather than -all\")\n    elif all_mech in (\"+all\", \"?all\"):\n        findings.append(\"[HIGH] SPF ends with %s -> permissive, allows spoofing\" % all_mech)\n# DMARC\ndmarc_recs, err = txt(\"_dmarc.\" + domain)\ndmarc = [r for r in (dmarc_recs or []) if r.lower().startswith(\"v=dmarc1\")]\nlines.append(\"\")\nif err:\n    lines.append(\"DMARC: %s\" % err)\nelif not dmarc:\n    lines.append(\"DMARC: [-] none found\")\n    findings.append(\"[HIGH] no DMARC record -> no policy on spoofed mail\")\nelse:\n    rec = dmarc[0]\n    lines.append(\"DMARC: [+] \" + rec)\n    tags = {}\n    for part in rec.split(\";\"):\n        if \"=\" in part:\n            k, v = part.split(\"=\", 1)\n            tags[k.strip().lower()] = v.strip().lower()\n    pol = tags.get(\"p\", \"none\")\n    lines.append(\"  policy p=%s\" % pol)\n    if pol == \"none\":\n        findings.append(\"[MED] DMARC p=none -> monitoring only, spoofed mail still delivered\")\n    if \"rua\" not in tags:\n        findings.append(\"[LOW] DMARC has no rua= aggregate reporting address\")\n# DKIM (optional selector)\nif selector:\n    dkim_recs, err = txt(\"%s._domainkey.%s\" % (selector, domain))\n    lines.append(\"\")\n    if err:\n        lines.append(\"DKIM(%s): %s\" % (selector, err))\n    elif dkim_recs:\n        lines.append(\"DKIM(%s): [+] found (%d record)\" % (selector, len(dkim_recs)))\n    else:\n        lines.append(\"DKIM(%s): [-] no record at that selector\" % selector)\n        findings.append(\"[LOW] no DKIM record for selector %s\" % selector)\nlines.append(\"\")\nif findings:\n    lines.append(\"Findings:\")\n    lines += [\"  \" + f for f in findings]\nelse:\n    lines.append(\"No major email-auth gaps detected.\")\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 90000
+  }
+}

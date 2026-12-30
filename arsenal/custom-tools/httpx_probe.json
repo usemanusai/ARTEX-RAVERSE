@@ -1,0 +1,56 @@
+{
+  "key": "httpx_probe",
+  "description": "Authorized HTTP probing with ProjectDiscovery httpx: status, title, tech detection and web server, using a realistic User-Agent and update-check disabled.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "target": {
+        "type": "string",
+        "description": "URL or host to probe"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Per-request timeout in seconds",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 60
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Override User-Agent (default realistic Chrome)"
+      },
+      "tech_detect": {
+        "type": "boolean",
+        "description": "Enable technology detection",
+        "default": true
+      },
+      "targets": {
+        "type": "string",
+        "description": "Multiple hosts/URLs (comma- or newline-separated) for batched probing with -l/-threads"
+      },
+      "threads": {
+        "type": "integer",
+        "default": 50,
+        "description": "Concurrent threads for batched probing (1-200)"
+      }
+    },
+    "required": [
+      "target"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport re, tempfile\ndata = params()\ntarget = p(data, \"target\")\ntargets = p(data, \"targets\")\ntimeout = int(p(data, \"timeout\", 10) or 10)\nthreads = max(1, min(200, int(p(data, \"threads\", 50) or 50)))\nua = p(data, \"user_agent\", UA_DEFAULT) or UA_DEFAULT\ntech = boolp(data, \"tech_detect\", True)\nbase = [\"httpx\", \"-silent\", \"-status-code\", \"-title\", \"-web-server\", \"-timeout\", str(timeout), \"-duc\", \"-H\", \"User-Agent: \" + ua]\nif tech:\n    base.append(\"-tech-detect\")\nlistfile = None\nif targets:\n    items = [x.strip() for x in re.split(r\"[\\s,]+\", str(targets)) if x.strip() and not x.strip().startswith(\"-\")]\n    if not items:\n        out(\"ERROR: no valid targets (must not start with '-')\")\n        sys.exit(0)\n    fd, listfile = tempfile.mkstemp(prefix=\"httpx_\", suffix=\".txt\")\n    with os.fdopen(fd, \"w\") as fh:\n        fh.write(\"\\n\".join(items))\n    args = base + [\"-l\", listfile, \"-threads\", str(threads)]\n    runtime = timeout + 45 + len(items) * 2\nelif target and not str(target).startswith(\"-\"):\n    args = base + [\"-u\", target]\n    runtime = timeout + 45\nelse:\n    out(\"ERROR: provide 'target' (single) or 'targets' (list); must not start with '-'\")\n    sys.exit(0)\ntry:\n    out(run(args, timeout=runtime) or \"(no output)\")\nfinally:\n    if listfile:\n        try:\n            os.remove(listfile)\n        except Exception:\n            pass\n",
+    "timeout_ms": 90000
+  },
+  "timeout_ms": 150000
+}

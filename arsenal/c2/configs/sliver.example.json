@@ -1,0 +1,10 @@
+{
+  "sliver": {
+    "kind": "sliver",
+    "client_bin": "sliver-client",
+    "client_args": [],
+    "config_path": "${SLIVER_CLIENT_CONFIG}",
+    "timeout_seconds": 60,
+    "audit_log": "/workspace/c2-audit.jsonl"
+  }
+}

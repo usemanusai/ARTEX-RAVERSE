@@ -1,0 +1,41 @@
+{
+  "key": "subdomain_takeover_check",
+  "description": "Authorized subdomain takeover check: resolves CNAME chain with dig and checks known provider fingerprints (GitHub Pages, Heroku, S3, Azure, CloudFront, Netlify, Vercel, etc.) in CNAME and HTTP response.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "domain": {
+        "type": "string",
+        "description": "Subdomain to check"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "HTTP timeout in seconds",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 60
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Override User-Agent"
+      }
+    },
+    "required": [
+      "domain"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport urllib.request, urllib.error, re\n\ndata = params()\ndomain = p(data, \"domain\")\ntimeout = int(p(data, \"timeout\", 10) or 10)\nua = p(data, \"user_agent\", UA_DEFAULT) or UA_DEFAULT\nif not domain or not re.match(r\"^[A-Za-z0-9._-]+$\", domain):\n    out(\"ERROR: domain is required and must be a valid hostname\")\n    sys.exit(0)\nchain = []\ncur = domain\nfor _ in range(8):\n    r = run([\"dig\", \"+short\", \"CNAME\", cur], timeout=timeout)\n    cname = \"\"\n    for line in r.splitlines():\n        line = line.strip().rstrip(\".\")\n        if line and not line.startswith(\";\"):\n            cname = line\n            break\n    if not cname or cname in chain:\n        break\n    chain.append(cname)\n    cur = cname\nproviders = [\n    (\"github.io\", \"There isn't a GitHub Pages site here\"),\n    (\"herokuapp.com\", \"No such app\"),\n    (\"herokudns.com\", \"No such app\"),\n    (\"s3.amazonaws.com\", \"NoSuchBucket\"),\n    (\"cloudfront.net\", \"ERROR: The request could not be satisfied\"),\n    (\"azurewebsites.net\", \"Error 404 - Web app not found\"),\n    (\"trafficmanager.net\", \"Not Found\"),\n    (\"wordpress.com\", \"doesn't exist\"),\n    (\"tumblr.com\", \"There's nothing here\"),\n    (\"zendesk.com\", \"Oops, this help center no longer exists\"),\n    (\"netlify.app\", \"Not found\"),\n    (\"vercel.app\", \"The deployment could not be found\"),\n    (\"bitbucket.io\", \"Repository not found\"),\n    (\"ghost.io\", \"Domain not configured\"),\n    (\"readthedocs.io\", \"not found\"),\n    (\"onrender.com\", \"not found\"),\n    (\"fastly.net\", \"Fastly error: unknown domain\"),\n    (\"shopify.com\", \"Sorry, this shop is currently unavailable\"),\n]\nmatched = []\nfor cname in chain:\n    for suffix, sig in providers:\n        if cname.lower().endswith(suffix):\n            matched.append((suffix, sig, cname))\nbody = \"\"\nstatus = 0\ntry:\n    req = urllib.request.Request(\"https://\" + domain + \"/\", headers={\"User-Agent\": ua, \"Connection\": \"close\"})\n    with urllib.request.urlopen(req, timeout=timeout) as resp:\n        status = resp.status\n        body = resp.read(200000).decode(\"utf-8\", \"replace\")\nexcept urllib.error.HTTPError as ex:\n    status = ex.code\n    try:\n        body = ex.read(200000).decode(\"utf-8\", \"replace\")\n    except Exception:\n        body = \"\"\nexcept Exception as ex:\n    body = \"\"\nlines = [\"domain: %s\" % domain, \"cname_chain: %s\" % (\" -> \".join([domain] + chain) if chain else \"(none)\"), \"http_status: %d\" % status]\nif matched:\n    for suffix, sig, cname in matched:\n        lines.append(\"provider_candidate: %s (via %s)\" % (suffix, cname))\n        if sig.lower() in body.lower():\n            lines.append(\"body_signature_match: YES (%s) -> possible dangling subdomain takeover\" % sig)\n        else:\n            lines.append(\"body_signature_match: no (verify provider error page manually)\")\nelse:\n    lines.append(\"provider_candidate: none from CNAME fingerprints\")\n    if body and (\"NoSuchBucket\" in body or \"There isn't a GitHub Pages site here\" in body):\n        lines.append(\"body_signature_match: YES (provider error page without CNAME match)\")\nif not body and status == 0:\n    lines.append(\"note: HTTPS fetch failed; try http:// or verify DNS\")\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 45000
+  }
+}

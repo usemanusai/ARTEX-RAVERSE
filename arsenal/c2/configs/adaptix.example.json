@@ -1,0 +1,21 @@
+{
+  "adaptix": {
+    "kind": "adaptix",
+    "mode": "http",
+    "base_url": "https://adaptix.internal.example:4321",
+    "token_env": "ADAPTIX_API_TOKEN",
+    "verify_tls": true,
+    "timeout_seconds": 60,
+    "endpoints": {
+      "status": "/api/status",
+      "sessions": "/api/sessions",
+      "listeners": "/api/listeners",
+      "execute": "/api/sessions/{session}/execute",
+      "upload": "/api/sessions/{session}/upload",
+      "download": "/api/sessions/{session}/download",
+      "generate": "/api/generate",
+      "kill": "/api/sessions/{session}/kill"
+    },
+    "audit_log": "/workspace/c2-audit.jsonl"
+  }
+}

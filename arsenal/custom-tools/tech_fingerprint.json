@@ -1,0 +1,46 @@
+{
+  "key": "tech_fingerprint",
+  "description": "Authorized technology fingerprinting: fetch a URL and report server/framework/CMS/CDN hints, versions, title, cookies, scripts, CPE candidates and CVE search queries.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Target URL (http/https)"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 15,
+        "minimum": 1,
+        "maximum": 120
+      },
+      "user_agent": {
+        "type": "string",
+        "description": "Override User-Agent"
+      },
+      "insecure": {
+        "type": "boolean",
+        "description": "Ignore TLS certificate errors",
+        "default": false
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport urllib.request, urllib.error, ssl, re, json\n\ndata = params()\nurl = p(data, \"url\")\ntimeout = int(p(data, \"timeout\", 15) or 15)\nua = p(data, \"user_agent\", UA_DEFAULT) or UA_DEFAULT\ninsecure = boolp(data, \"insecure\", False)\nif not url or not (url.startswith(\"http://\") or url.startswith(\"https://\")):\n    out(\"ERROR: url is required and must start with http:// or https://\")\n    sys.exit(0)\nhandlers = []\nif insecure:\n    handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))\nopener = urllib.request.build_opener(*handlers)\nreq = urllib.request.Request(url, headers={\"User-Agent\": ua, \"Accept\": \"text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8\", \"Accept-Language\": \"en-US,en;q=0.9\", \"Connection\": \"close\"})\ntry:\n    resp = opener.open(req, timeout=timeout)\n    status, hdrs, final = resp.status, resp.headers, resp.geturl()\n    body = resp.read(300000).decode(\"utf-8\", \"replace\")\nexcept urllib.error.HTTPError as ex:\n    status, hdrs, final = ex.code, ex.headers, url\n    body = ex.read(300000).decode(\"utf-8\", \"replace\")\nexcept Exception as ex:\n    out(\"ERROR: request failed: %s\" % ex)\n    sys.exit(0)\nheaders = {k.lower(): v for k, v in hdrs.items()}\ntitle = \"\"\nm = re.search(r\"<title[^>]*>(.*?)</title>\", body, re.I | re.S)\nif m:\n    title = re.sub(r\"\\s+\", \" \", m.group(1)).strip()[:200]\ngen = re.findall(r'<meta[^>]+name=[\"\\']generator[\"\\'][^>]+content=[\"\\']([^\"\\']+)', body, re.I)\nhits = []\ndef add(tech, ver=\"\", evidence=\"\"):\n    hits.append({\"tech\": tech, \"version\": ver, \"evidence\": evidence[:160]})\nserver = headers.get(\"server\", \"\")\nif server: add(\"server\", server, \"Server header: \" + server)\nif headers.get(\"x-powered-by\"): add(\"x-powered-by\", headers[\"x-powered-by\"], \"X-Powered-By header\")\nfor g in gen: add(\"generator\", g, \"meta generator\")\ncookies = headers.get(\"set-cookie\", \"\")\ntech_patterns = {\n    \"WordPress\": r\"wp-content|wp-includes|/wp-json\", \"Drupal\": r\"Drupal|sites/default/files\", \"Joomla\": r\"/media/jui/|Joomla\",\n    \"Magento\": r\"Magento|/static/version\", \"Shopify\": r\"cdn\\.shopify\\.com|Shopify\", \"Next.js\": r\"__NEXT_DATA__|/_next/static\",\n    \"React\": r\"data-reactroot|react\\.production|react-dom\", \"Vue\": r\"__VUE__|vue\\.runtime|data-v-\", \"Angular\": r\"ng-version|angular\\.min\\.js\",\n    \"jQuery\": r\"jquery[.-]?(\\d+\\.\\d+(?:\\.\\d+)?)?(?:\\.min)?\\.js\", \"Bootstrap\": r\"bootstrap[.-]?(\\d+\\.\\d+(?:\\.\\d+)?)?(?:\\.min)?\\.(?:js|css)\",\n    \"Laravel\": r\"laravel_session|XSRF-TOKEN\", \"Django\": r\"csrfmiddlewaretoken|django\", \"Flask\": r\"session=|flask\",\n    \"ASP.NET\": r\"ASP\\.NET|__VIEWSTATE|ASPSESSION\", \"PHP\": r\"\\.php(?:\\?|$)\", \"Java\": r\"JSESSIONID|\\.jsp\", \"Spring\": r\"Whitelabel Error Page|spring\",\n    \"Tomcat\": r\"Apache Tomcat|tomcat\", \"Cloudflare\": r\"cf-ray|cloudflare\", \"Akamai\": r\"akamai\", \"CloudFront\": r\"cloudfront\",\n    \"Fastly\": r\"fastly|x-fastly\", \"Imperva\": r\"imperva|incap_ses\", \"F5\": r\"bigip|BIG-IP|f5\", \"AWS\": r\"AmazonS3|x-amz\", \"Azure\": r\"azure|windows-azure\",\n}\ncombined = body + \"\\n\" + json.dumps(headers)\nfor tech, pat in tech_patterns.items():\n    mm = re.search(pat, combined, re.I)\n    if mm:\n        ver = \"\"\n        vm = re.search(re.escape(tech) + r\"[/ -]?(\\d+\\.\\d+(?:\\.\\d+)?)\", combined, re.I)\n        if vm: ver = vm.group(1)\n        add(tech, ver, mm.group(0))\nfor hdr in (\"x-aspnet-version\", \"x-aspnetmvc-version\", \"x-generator\", \"x-drupal-cache\", \"x-shopify-stage\", \"x-vercel-id\", \"x-amz-cf-id\"):\n    if headers.get(hdr): add(hdr, headers[hdr], hdr + \" header\")\ncpe_map = {\"WordPress\": \"cpe:2.3:a:wordpress:wordpress\", \"Drupal\": \"cpe:2.3:a:drupal:drupal\", \"Joomla\": \"cpe:2.3:a:joomla:joomla\", \"Magento\": \"cpe:2.3:a:magento:magento\", \"jQuery\": \"cpe:2.3:a:jquery:jquery\", \"Bootstrap\": \"cpe:2.3:a:getbootstrap:bootstrap\", \"Next.js\": \"cpe:2.3:a:vercel:next.js\", \"React\": \"cpe:2.3:a:facebook:react\", \"Angular\": \"cpe:2.3:a:google:angular\", \"Django\": \"cpe:2.3:a:djangoproject:django\", \"Laravel\": \"cpe:2.3:a:laravel:framework\", \"PHP\": \"cpe:2.3:a:php:php\", \"Tomcat\": \"cpe:2.3:a:apache:tomcat\", \"nginx\": \"cpe:2.3:a:f5:nginx\", \"Apache\": \"cpe:2.3:a:apache:http_server\"}\nfor h in list(hits):\n    text = (h.get(\"version\", \"\") + \" \" + h.get(\"evidence\", \"\")).strip()\n    for tech in cpe_map:\n        if tech.lower() in text.lower() and not any(x[\"tech\"] == tech for x in hits):\n            vm = re.search(re.escape(tech) + r\"[/ -]?(\\d+\\.\\d+(?:\\.\\d+)?)\", text, re.I)\n            add(tech, vm.group(1) if vm else \"\", \"inferred from \" + h[\"tech\"])\nseen = set()\ncpes = []\nqueries = []\nfor h in hits:\n    t = h[\"tech\"]\n    if t in cpe_map and t not in seen:\n        seen.add(t)\n        cpes.append(cpe_map[t] + (\":\" + h[\"version\"] + \":*:*:*:*:*:*:*\" if h[\"version\"] else \"\"))\n        queries.append((t + \" \" + h[\"version\"]).strip())\nlines = [\"url: %s\" % final, \"status: %d\" % status, \"title: %s\" % title]\nlines.append(\"headers: \" + json.dumps({k: v for k, v in headers.items() if k in (\"server\",\"x-powered-by\",\"via\",\"cf-ray\",\"x-vercel-id\",\"x-amz-cf-id\",\"set-cookie\",\"content-type\")})[:1200])\nlines.append(\"fingerprints:\")\nfor h in hits:\n    lines.append(\"  - %s %s [%s]\" % (h[\"tech\"], h[\"version\"], h[\"evidence\"]))\nlines.append(\"cpe_candidates: \" + (\", \".join(cpes) if cpes else \"(none)\"))\nlines.append(\"cve_search_queries:\")\nfor q in queries:\n    lines.append(\"  - \" + q)\nif not queries:\n    lines.append(\"  - use the product/version pairs above with cve_lookup or NVD\")\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 45000
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "key": "security_headers_audit",
+  "description": "Audit a URL's HTTP security response headers (HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, COOP/CORP) and flag missing/weak headers plus version/tech disclosure. Passive single GET, realistic browser UA, no exploitation.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Target URL or host (https assumed if no scheme)"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 15,
+        "minimum": 3,
+        "maximum": 60
+      },
+      "insecure": {
+        "type": "boolean",
+        "description": "Skip TLS verification (lab/self-signed only)",
+        "default": false
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\nUA = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\nimport urllib.request, urllib.error, ssl\ndata = params()\nurl = p(data, \"url\")\ntimeout = int(p(data, \"timeout\", 15) or 15)\nif not url:\n    out(\"ERROR: url is required\")\n    sys.exit(0)\nif not url.startswith((\"http://\", \"https://\")):\n    url = \"https://\" + url\nctx = ssl.create_default_context()\nif str(p(data, \"insecure\", False)).lower() in (\"1\", \"true\", \"yes\", \"on\"):\n    ctx.check_hostname = False\n    ctx.verify_mode = ssl.CERT_NONE\nreq = urllib.request.Request(url, headers={\"User-Agent\": UA, \"Accept\": \"*/*\"})\ntry:\n    r = urllib.request.urlopen(req, timeout=timeout, context=ctx)\n    status = r.getcode()\n    hdrs = {k.lower(): v for k, v in r.headers.items()}\nexcept urllib.error.HTTPError as e:\n    status = e.code\n    hdrs = {k.lower(): v for k, v in (e.headers or {}).items()}\nexcept Exception as ex:\n    out(\"ERROR: request failed: %s\" % ex)\n    sys.exit(0)\nGRADE = [\n    (\"strict-transport-security\", \"HSTS: forces HTTPS\", \"high\", url.startswith(\"https://\")),\n    (\"content-security-policy\", \"CSP: mitigates XSS/injection\", \"high\", True),\n    (\"x-frame-options\", \"clickjacking protection (or CSP frame-ancestors)\", \"medium\", True),\n    (\"x-content-type-options\", \"blocks MIME sniffing (nosniff)\", \"medium\", True),\n    (\"referrer-policy\", \"limits referrer leakage\", \"low\", True),\n    (\"permissions-policy\", \"restricts powerful browser features\", \"low\", True),\n    (\"cross-origin-opener-policy\", \"COOP: process isolation\", \"low\", True),\n    (\"cross-origin-resource-policy\", \"CORP: resource isolation\", \"low\", True),\n]\nlines = [\"security-headers audit for %s (HTTP %s)\" % (url, status), \"\"]\npresent, missing = [], []\nfor name, why, sev, applies in GRADE:\n    if not applies:\n        continue\n    if name in hdrs:\n        present.append(\"  [+] %s: %s\" % (name, hdrs[name][:160]))\n    else:\n        missing.append(\"  [-] MISSING (%s) %s  -- %s\" % (sev, name, why))\n# header-specific weakness checks\nnotes = []\nxcto = hdrs.get(\"x-content-type-options\", \"\")\nif xcto and xcto.strip().lower() != \"nosniff\":\n    notes.append(\"  [!] x-content-type-options is set but not 'nosniff': %r\" % xcto)\nhsts = hdrs.get(\"strict-transport-security\", \"\")\nif hsts:\n    ma = 0\n    for part in hsts.split(\";\"):\n        part = part.strip().lower()\n        if part.startswith(\"max-age=\"):\n            try:\n                ma = int(part.split(\"=\", 1)[1])\n            except Exception:\n                ma = 0\n    if ma < 15552000:\n        notes.append(\"  [!] HSTS max-age=%d is below the recommended 15552000 (180d)\" % ma)\n    if \"includesubdomains\" not in hsts.lower():\n        notes.append(\"  [!] HSTS is missing includeSubDomains\")\nLEAK = [\"server\", \"x-powered-by\", \"x-aspnet-version\", \"x-aspnetmvc-version\", \"x-generator\", \"via\"]\nleaks = [\"  [i] %s: %s\" % (h, hdrs[h]) for h in LEAK if h in hdrs and hdrs[h].strip()]\nlines.append(\"Present:\")\nlines += present or [\"  (none)\"]\nlines.append(\"\")\nlines.append(\"Missing:\")\nlines += missing or [\"  (none - all graded headers present)\"]\nif notes:\n    lines.append(\"\")\n    lines.append(\"Weaknesses:\")\n    lines += notes\nif leaks:\n    lines.append(\"\")\n    lines.append(\"Information disclosure (version/tech leakage):\")\n    lines += leaks\nscore = len(present)\ngraded = sum(1 for _, _, _, a in GRADE if a)\nlines.append(\"\")\nlines.append(\"Score: %d/%d recommended headers present\" % (score, graded))\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 90000
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "key": "jwt_crack",
+  "description": "Authorized JWT HMAC secret check: verifies a JWT signed with HS256/384/512 against a built-in common-secret list or a wordlist under /opt/wordlists or /workspace.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "token": {
+        "type": "string",
+        "description": "JWT string (with or without Bearer prefix)"
+      },
+      "wordlist": {
+        "type": "string",
+        "description": "Optional wordlist name under /opt/wordlists or allowed absolute path"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Max seconds to spend",
+        "default": 60,
+        "minimum": 5,
+        "maximum": 300
+      }
+    },
+    "required": [
+      "token"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\n\nUA_DEFAULT = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\n\ndef boolp(data, key, default=False):\n    v = data.get(key, default)\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, (int, float)):\n        return bool(v)\n    return str(v).strip().lower() in (\"1\", \"true\", \"yes\", \"on\")\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\ndef run(args, timeout=120, env=None):\n    import subprocess\n    e = os.environ.copy()\n    if env:\n        e.update(env)\n    try:\n        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=e)\n        body = (r.stdout or \"\") + (r.stderr or \"\")\n        if r.returncode != 0:\n            body += \"\\n[exit code %d]\" % r.returncode\n        return body.strip()\n    except FileNotFoundError:\n        return \"ERROR: command not found: \" + args[0]\n    except subprocess.TimeoutExpired:\n        return \"ERROR: timed out after %ss: %s\" % (timeout, \" \".join(args[:3]))\n    except Exception as ex:\n        return \"ERROR: \" + str(ex)\n\nimport base64, hashlib, hmac, os, re, time\n\ndata = params()\ntoken = p(data, \"token\") or \"\"\nwordlist = p(data, \"wordlist\", \"\")\ntimeout = int(p(data, \"timeout\", 60) or 60)\nif token.lower().startswith(\"bearer \"):\n    token = token[7:].strip()\nparts = token.split(\".\")\nif len(parts) != 3:\n    out(\"ERROR: token must have header.payload.signature\")\n    sys.exit(0)\ndef b64d(seg):\n    return base64.urlsafe_b64decode((seg + \"=\" * ((4 - len(seg) % 4) % 4)).encode())\ntry:\n    header = json.loads(b64d(parts[0]))\nexcept Exception as ex:\n    out(\"ERROR: cannot decode header: %s\" % ex)\n    sys.exit(0)\nalg = str(header.get(\"alg\", \"\")).upper()\nalgs = {\"HS256\": hashlib.sha256, \"HS384\": hashlib.sha384, \"HS512\": hashlib.sha512}\nif alg not in algs:\n    out(\"ERROR: unsupported alg %r (only HS256/HS384/HS512 can be cracked offline)\" % alg)\n    sys.exit(0)\nsigning_input = (parts[0] + \".\" + parts[1]).encode()\ntry:\n    sig = b64d(parts[2])\nexcept Exception:\n    sig = base64.urlsafe_b64decode((parts[2] + \"=\" * ((4 - len(parts[2]) % 4) % 4)).encode())\nbuiltin = [\"secret\",\"jwtsecret\",\"jwt_secret\",\"jwt-secret\",\"changeme\",\"password\",\"password123\",\"admin\",\"123456\",\"123456789\",\"qwerty\",\"supersecret\",\"super_secret\",\"your-256-bit-secret\",\"your-secret-key\",\"mysecret\",\"test\",\"test123\",\"dev\",\"development\",\"secretkey\",\"secret_key\",\"key\",\"private\",\"privatekey\",\"token\",\"auth\",\"api\",\"api_key\",\"apikey\",\"letmein\",\"welcome\",\"default\",\"s3cr3t\",\"s3cret\",\"hunter2\",\"iloveyou\",\"monkey\",\"dragon\",\"master\",\"sunshine\",\"princess\",\"football\",\"baseball\",\"abc123\",\"admin123\",\"root\",\"toor\",\"P@ssw0rd\",\"Passw0rd\",\"Password1\",\"Password123\",\"secret123\",\"jwt123\",\"jwt-secret-key\",\"flask-secret\",\"django-insecure\",\"grape\",\"keyboard cat\",\"shhhhh\",\"topsecret\",\"top-secret\",\"my-secret\",\"my_jwt_secret\",\"your_jwt_secret\",\"dev-secret\",\"test-secret\",\"demo-secret\",\"change-me\",\"change_me\",\"CHANGE_ME\",\"notsosecret\",\"nonsecret\",\"insecure\",\"insecure-secret\",\"secret-change-me\"]\nwords = builtin\nsource = \"builtin\"\nif wordlist:\n    if os.path.isabs(wordlist):\n        if not (wordlist.startswith(\"/opt/wordlists/\") or wordlist.startswith(\"/workspace/\")):\n            out(\"ERROR: absolute wordlist must be under /opt/wordlists/ or /workspace/\")\n            sys.exit(0)\n        path = wordlist\n    else:\n        if not re.match(r\"^[A-Za-z0-9._-]+$\", wordlist):\n            out(\"ERROR: invalid wordlist name\")\n            sys.exit(0)\n        path = next((c for c in (\"/opt/wordlists/\" + wordlist, \"/workspace/wordlists/\" + wordlist) if os.path.isfile(c)), \"\")\n    if not path or not os.path.isfile(path):\n        out(\"ERROR: wordlist not found\")\n        sys.exit(0)\n    words = (line.strip() for line in open(path, encoding=\"utf-8\", errors=\"replace\"))\n    source = path\nstart = time.time()\ntested = 0\nfor word in words:\n    if time.time() - start > timeout:\n        out(\"TIMEOUT after %d candidates (source=%s); no match found\" % (tested, source))\n        sys.exit(0)\n    if word == \"\":\n        continue\n    tested += 1\n    calc = hmac.new(word.encode(\"utf-8\", \"replace\"), signing_input, algs[alg]).digest()\n    if hmac.compare_digest(calc, sig):\n        out(\"FOUND secret for alg %s: %r (tested %d candidates, source=%s)\" % (alg, word, tested, source))\n        sys.exit(0)\nout(\"not found: tested %d candidates (alg=%s, source=%s)\" % (tested, alg, source))\n",
+    "timeout_ms": 120000
+  }
+}

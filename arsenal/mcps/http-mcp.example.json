@@ -1,0 +1,9 @@
+{
+  "name": "internal-http-mcp",
+  "transport": "http",
+  "url": "https://mcp.internal.example/mcp",
+  "env": {"Authorization": "Bearer REPLACE_ME"},
+  "enabled": false,
+  "insecure": false,
+  "timeout_seconds": 120
+}

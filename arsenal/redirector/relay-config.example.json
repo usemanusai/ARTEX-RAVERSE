@@ -1,0 +1,10 @@
+{
+  "listen_host": "0.0.0.0",
+  "listen_port": 8791,
+  "api_token_env": "REDIRECTOR_TOKEN",
+  "agent_token_env": "REDIRECTOR_AGENT_TOKEN",
+  "audit_log": "/workspace/relay-audit.jsonl",
+  "default_timeout_s": 30,
+  "tls_cert": "",
+  "tls_key": ""
+}

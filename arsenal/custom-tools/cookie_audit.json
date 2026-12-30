@@ -1,0 +1,37 @@
+{
+  "key": "cookie_audit",
+  "description": "Fetch a URL and audit its Set-Cookie flags (Secure, HttpOnly, SameSite, Domain scope) for session-handling weaknesses. Passive single GET, no exploitation.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Target URL or host (https assumed if no scheme)"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "Timeout in seconds",
+        "default": 15,
+        "minimum": 3,
+        "maximum": 60
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys\nUA = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\"\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\ndef p(data, key, default=None):\n    v = data.get(key, default)\n    if v is None:\n        return default\n    if isinstance(v, bool):\n        return v\n    s = str(v).strip()\n    return s if s != \"\" else default\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\nimport urllib.request, urllib.error, ssl\ndata = params()\nurl = p(data, \"url\")\ntimeout = int(p(data, \"timeout\", 15) or 15)\nif not url:\n    out(\"ERROR: url is required\")\n    sys.exit(0)\nif not url.startswith((\"http://\", \"https://\")):\n    url = \"https://\" + url\nis_https = url.startswith(\"https://\")\nctx = ssl.create_default_context()\nreq = urllib.request.Request(url, headers={\"User-Agent\": UA})\ntry:\n    r = urllib.request.urlopen(req, timeout=timeout, context=ctx)\n    info = r.headers\nexcept urllib.error.HTTPError as e:\n    info = e.headers\nexcept Exception as ex:\n    out(\"ERROR: request failed: %s\" % ex)\n    sys.exit(0)\ncookies = info.get_all(\"Set-Cookie\") or []\nif not cookies:\n    out(\"No Set-Cookie headers returned by %s\" % url)\n    sys.exit(0)\nlines = [\"cookie security audit for %s\" % url, \"\", \"%d cookie(s) set:\" % len(cookies), \"\"]\nfor c in cookies:\n    attrs = [a.strip() for a in c.split(\";\")]\n    name = attrs[0].split(\"=\", 1)[0] if attrs else \"?\"\n    low = [a.lower() for a in attrs[1:]]\n    flags = []\n    if not any(a == \"secure\" for a in low):\n        flags.append(\"missing Secure\" + (\" (sent over HTTPS!)\" if is_https else \"\"))\n    if not any(a == \"httponly\" for a in low):\n        flags.append(\"missing HttpOnly -> readable by JS (XSS cookie theft)\")\n    samesite = next((a.split(\"=\", 1)[1] for a in low if a.startswith(\"samesite=\")), None)\n    if samesite is None:\n        flags.append(\"missing SameSite -> CSRF exposure\")\n    elif samesite == \"none\" and not any(a == \"secure\" for a in low):\n        flags.append(\"SameSite=None without Secure -> browsers will reject\")\n    if any(a.startswith(\"domain=\") for a in low):\n        dom = next(a.split(\"=\", 1)[1] for a in low if a.startswith(\"domain=\"))\n        if dom.startswith(\".\"):\n            flags.append(\"broad Domain=%s -> shared with subdomains\" % dom)\n    looks_session = any(k in name.lower() for k in (\"sess\", \"sid\", \"auth\", \"token\", \"jwt\"))\n    if looks_session and not any(a == \"httponly\" for a in low):\n        flags.append(\"session-like cookie without HttpOnly\")\n    status = \"  [-] %s: \" % name + (\"; \".join(flags) if flags else \"OK (Secure/HttpOnly/SameSite present)\")\n    lines.append(status)\n    lines.append(\"      raw: \" + c[:200])\nweak = sum(1 for c in cookies if \"missing\" in c.lower())\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 90000
+  }
+}

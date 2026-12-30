@@ -1,0 +1,39 @@
+{
+  "default": "sliver",
+  "sliver": {
+    "kind": "sliver",
+    "client_bin": "sliver-client",
+    "client_args": [],
+    "config_path": "${SLIVER_CLIENT_CONFIG}",
+    "timeout_seconds": 60,
+    "audit_log": "/workspace/c2-audit.jsonl"
+  },
+  "adaptix": {
+    "kind": "adaptix",
+    "mode": "http",
+    "base_url": "${ADAPTIX_URL}",
+    "token_env": "ADAPTIX_API_TOKEN",
+    "verify_tls": true,
+    "timeout_seconds": 60,
+    "audit_log": "/workspace/c2-audit.jsonl"
+  },
+  "generic": {
+    "kind": "generic_http",
+    "mode": "http",
+    "base_url": "${C2_BRIDGE_URL}",
+    "token_env": "C2_BRIDGE_TOKEN",
+    "verify_tls": true,
+    "timeout_seconds": 60,
+    "endpoints": {
+      "status": "/api/status",
+      "sessions": "/api/sessions",
+      "listeners": "/api/listeners",
+      "execute": "/api/sessions/{session}/execute",
+      "upload": "/api/sessions/{session}/upload",
+      "download": "/api/sessions/{session}/download",
+      "generate": "/api/generate",
+      "kill": "/api/sessions/{session}/kill"
+    },
+    "audit_log": "/workspace/c2-audit.jsonl"
+  }
+}

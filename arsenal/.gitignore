@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+.artex-arsenal-kit.json
+.env
+.env.*
+!.env.example
+*.bak-*
+
+# Docker sandbox runtime
+docker/.env
+docker/reports/*
+!docker/reports/.gitkeep
