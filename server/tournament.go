@@ -85,7 +85,10 @@ func (e *Engine) openTournament(ctx context.Context, t *Task) bool {
 	if n == 0 {
 		return false
 	}
-	if n = min(n, e.m.Workers()); n < db.MinBranches || !e.dispatching(t) || e.budgetBlocksClaim(t.ID) {
+	if cap := e.m.Workers(); cap > 0 {
+		n = min(n, cap)
+	}
+	if n < db.MinBranches || !e.dispatching(t) || e.budgetBlocksClaim(t.ID) {
 		return true
 	}
 	objective, summary, reason, err := e.tournamentObjective(ctx, t)

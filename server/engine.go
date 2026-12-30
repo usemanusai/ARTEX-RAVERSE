@@ -1462,7 +1462,7 @@ func (e *Engine) finishedWorkNeedsPlan(t *Task, finished []int64) bool {
 		return false
 	}
 	running, ready, err := t.Store.WorkerLoad()
-	if err != nil || (ready == 0 && running < e.m.Workers()) {
+	if err != nil || (ready == 0 && (e.m.Workers() == 0 || running < e.m.Workers())) {
 		return true
 	}
 	seen, _ := e.planSeen.Load(t.ID)
