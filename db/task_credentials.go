@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -37,7 +38,10 @@ type TaskCredentialInput struct {
 	Note     string
 }
 
-var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
+var (
+	ErrTaskCredentialInvalid   = errors.New("credential domain and username are required")
+	ErrTaskCredentialProtected = errors.New("cannot overwrite operator-provided credential")
+)
 
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
@@ -58,8 +62,38 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
-// of piling up a second row.
+// of piling up a second row. Updating a user credential also resets persisted
+// coverage epochs atomically because an in-place update preserves the row ID.
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
+	in, err := in.normalize()
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	if in.Source != "user" {
+		return upsertTaskCredential(context.Background(), d, taskID, in)
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskForEpochs(tx, taskID); err != nil {
+		return TaskCredential{}, err
+	}
+	c, err := upsertTaskCredential(context.Background(), tx, taskID, in)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	if err := deleteCoverageEpochs(tx, taskID); err != nil {
+		return TaskCredential{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return TaskCredential{}, err
+	}
+	return c, nil
+}
+
+func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	in, err := in.normalize()
 	if err != nil {
 		return TaskCredential{}, err
@@ -69,7 +103,7 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		return TaskCredential{}, err
 	}
 	var c TaskCredential
-	err = d.QueryRow(`
+	query := `
 		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (task_id, domain, username) DO UPDATE
@@ -77,11 +111,33 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		    source   = EXCLUDED.source,
 		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
-		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
+		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`
+	if in.Source == "agent" {
+		// An agent may fill an empty-password operator placeholder or update an
+		// agent-recorded account, but must never overwrite a populated
+		// operator-provided credential.
+		query = `
+		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (task_id, domain, username) DO UPDATE
+		SET password = EXCLUDED.password,
+		    source   = EXCLUDED.source,
+		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
+		    updated_at = now()
+		WHERE task_credentials.source <> 'user' OR task_credentials.password = ''
+		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`
+	}
+	err = q.QueryRowContext(ctx, query,
 		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		if in.Source == "agent" && errors.Is(err, sql.ErrNoRows) {
+			return TaskCredential{}, ErrTaskCredentialProtected
+		}
+		return TaskCredential{}, err
+	}
 	c.Password = in.Password
-	return c, err
+	return c, nil
 }
 
 // TaskCredentials lists a task's credentials, oldest first (the user-declared
@@ -113,16 +169,31 @@ func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCr
 }
 
 // DeleteTaskCredential removes one entry; taskID scopes the delete so a stale
-// request cannot cross tasks.
+// request cannot cross tasks. Deleting a user credential also resets persisted
+// coverage epochs atomically.
 func (d *DB) DeleteTaskCredential(taskID, id int64) error {
-	tag, err := d.Exec(`DELETE FROM task_credentials WHERE id = $1 AND task_id = $2`, id, taskID)
+	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskForEpochs(tx, taskID); err != nil {
+		return err
+	}
+	var source string
+	err = tx.QueryRow(`DELETE FROM task_credentials WHERE id = $1 AND task_id = $2 RETURNING source`, id, taskID).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("credential not found")
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if source == "user" {
+		if err := deleteCoverageEpochs(tx, taskID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Thin wrappers on ExplorationStore: the ToolSet already holds the task's

@@ -143,6 +143,8 @@ func TestBashPacingThroughProxy(t *testing.T) {
 	t.Cleanup(func() { egress.SetProfile(prev) })
 	// 2 req/s, burst 1, no jitter: from the second request on, each waits 500 ms.
 	egress.SetProfile(egress.Profile{Name: "test", RPS: 2, Burst: 1, MaxPerHost: 1, MaxGlobal: 8})
+	// The counters checked below must not be reset by the minute report.
+	t.Cleanup(egress.HoldReport())
 
 	var mu sync.Mutex
 	leaked := map[string]string{}
@@ -165,8 +167,8 @@ func TestBashPacingThroughProxy(t *testing.T) {
 
 	p := &probe{}
 	tr, s, proxyURL := startProxy(t, p)
-	bash := proxyClient(t, tr, egress.MarkProxyURL(proxyURL))
-	plain := proxyClient(t, tr, proxyURL)
+	bash := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", true))
+	plain := proxyClient(t, tr, tr.PanelProxyURL())
 
 	start := time.Now()
 	for range 3 {
@@ -237,7 +239,7 @@ func TestBashPacingOff(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
 	tr, _, proxyURL := startProxy(t)
-	bash := proxyClient(t, tr, egress.MarkProxyURL(proxyURL))
+	bash := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", true))
 	for range 3 {
 		get(t, bash, srv.URL+"/")
 	}
