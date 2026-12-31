@@ -89,6 +89,11 @@ from the root, so `--artex-dir` is optional. `arsenal/scripts/integrate.sh`
 performs the same offline wiring and, when `ARTEX_TOKEN` is set, syncs the
 API-backed parts in one step.
 
+The root `Makefile` wraps these steps: `make arsenal-validate`, `make
+arsenal-test`, `make arsenal-doctor`, `make arsenal-integrate` and `make
+arsenal-sync` (needs `ARTEX_TOKEN`). `make help` lists the targets with their
+one-line descriptions.
+
 ## API sync
 
 Custom tools, MCP presets, intercept rules and skill visibility are applied
