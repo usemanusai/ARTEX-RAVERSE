@@ -147,6 +147,23 @@ nicht die Konsole danach.
   kein Container-Runtime-Socket wird eingebunden. Es benötigt Kubernetes 1.31 oder neuer, ein CNI, das
   NetworkPolicy durchsetzt, und Images ab 0.7.2.
 
+## Arsenal-Kit (optional)
+
+Das im Repository enthaltene [Arsenal-Kit](docs/ARSENAL_KIT.md) unter `arsenal/` ergänzt 53
+Pentest-Skills, 33 eigene Tools, 11 MCP-Presets, 6 Intercept-Regeln und 5 Umgebungsprofile. Es
+ist optional und ändert den Build der Plattform nicht. Nach dem Start von ARTEX:
+
+```bash
+python3 arsenal/scripts/artex_kit.py validate
+python3 arsenal/scripts/artex_kit.py doctor --artex-dir .
+python3 arsenal/scripts/artex_kit.py install --artex-dir . --profile balanced
+```
+
+Mit `ARTEX_URL` und `ARTEX_TOKEN` (Operator-JWT) werden eigene Tools, MCP-Presets, Regeln und
+Skill-Sichtbarkeit über die API synchronisiert; ohne Token kopiert der Installer trotzdem die
+Skills und patcht `.env`. Siehe [docs/ARSENAL_KIT.md](docs/ARSENAL_KIT.md) für die vollständige
+Referenz.
+
 ## Fehlerbehebung
 
 ### `required variable ARTEX_RUNNER_TOKEN is missing a value`

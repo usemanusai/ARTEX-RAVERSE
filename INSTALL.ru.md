@@ -116,6 +116,22 @@ docker compose up -d artex
 - Готовые образы GHCR: версии `0.7.1` и новее опубликованы и скачиваются анонимно; см. [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
 - Kubernetes: Helm-чарт в [`deploy/helm/artex`](deploy/helm/artex/README.md) запускает панель, PostgreSQL и sandbox-раннер с бэкендом Kubernetes: каждая задача выполняется в своих Pod, и сокет контейнерного рантайма не монтируется. Требуется Kubernetes 1.31 или новее, CNI с поддержкой NetworkPolicy и образы версии 0.7.2 или новее.
 
+## Arsenal Kit (опционально)
+
+Встроенный [Arsenal Kit](docs/ARSENAL_KIT.md) в `arsenal/` добавляет 53 навыка пентеста, 33
+пользовательских инструмента, 11 пресетов MCP, 6 правил перехвата и 5 профилей окружения. Он
+опционален и не меняет сборку платформы. После запуска ARTEX:
+
+```bash
+python3 arsenal/scripts/artex_kit.py validate
+python3 arsenal/scripts/artex_kit.py doctor --artex-dir .
+python3 arsenal/scripts/artex_kit.py install --artex-dir . --profile balanced
+```
+
+Задайте `ARTEX_URL` и `ARTEX_TOKEN` (JWT оператора), чтобы синхронизировать пользовательские
+инструменты, пресеты MCP, правила и видимость навыков через API; без токена установщик всё равно
+скопирует навыки и обновит `.env`. Полное руководство: [docs/ARSENAL_KIT.md](docs/ARSENAL_KIT.md).
+
 ## Устранение неполадок
 
 ### `required variable ARTEX_RUNNER_TOKEN is missing a value`

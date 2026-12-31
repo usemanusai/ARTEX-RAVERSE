@@ -5,7 +5,7 @@ description: Invoke this skill to author, map and validate detections for offens
 
 # Detection engineering (purple team)
 
-A defensive authoring skill. It is safe/non-intrusive — you write and test detection rules against sample telemetry and lab data, not against production. Pair it with red-team output (or ARTEX's own run logs and the bundled `artex/` detections) so each offensive technique gets a tested detection. Keep rules versioned, reviewed and validated before anyone deploys them to a live SIEM/IDS.
+A defensive authoring skill. It is safe/non-intrusive — you write and test detection rules against sample telemetry and lab data, not against production. Pair it with red-team output (or ARTEX's own run logs and the bundled `contrib/ultra/detections/` content) so each offensive technique gets a tested detection. Keep rules versioned, reviewed and validated before anyone deploys them to a live SIEM/IDS.
 
 ## Scope and boundaries
 
@@ -29,7 +29,7 @@ A defensive authoring skill. It is safe/non-intrusive — you write and test det
 - Rule formats/compilers: Sigma + `sigma-cli`/`pySigma` (convert to Splunk/Elastic/Sentinel/etc.), Suricata (+ `suricata -T` test mode), YARA (+ `yara`/`yara-x`).
 - Telemetry/lab: Sysmon + config, an attack range (e.g. DetectionLab-style), Atomic Red Team and Caldera to generate known-bad behavior safely.
 - Mapping/coverage: MITRE ATT&CK Navigator, correlation backends.
-- Complements the bundled `artex/` detections and ARTEX-Ultra's `detections/` (Sigma/Suricata/MISP/ATT&CK layer) — reuse their format and test harness where present.
+- Complements the bundled `contrib/ultra/detections/` content (Sigma/Suricata/MISP/ATT&CK layer) — reuse its format and test harness where present.
 
 ## Evidence and reporting
 

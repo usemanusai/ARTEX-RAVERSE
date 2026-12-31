@@ -47,7 +47,17 @@ Skills and `.env` work offline. Custom tools, MCP presets, rules and visibility 
 
 ## Quick start
 
-### macOS / Linux
+### Combined ARTEX-RAVERSE checkout
+
+From the repository root, the kit lives in `arsenal/` and the platform is the
+current directory:
+
+```bash
+python3 arsenal/scripts/artex_kit.py doctor  --artex-dir .
+python3 arsenal/scripts/artex_kit.py install --artex-dir . --profile balanced
+```
+
+### Standalone kit checkout (macOS / Linux)
 
 ```bash
 git clone https://github.com/JoasASantos/artex-arsenal-kit.git
@@ -62,7 +72,7 @@ export ARTEX_TOKEN='<operator-jwt>'
 ./install.sh --artex-dir /opt/ARTEX --profile stealth
 ```
 
-### Windows (PowerShell)
+### Standalone kit checkout (Windows PowerShell)
 
 ```powershell
 git clone https://github.com/JoasASantos/artex-arsenal-kit.git
@@ -77,7 +87,7 @@ $env:ARTEX_TOKEN = "<operator-jwt>"
 .\install.ps1 --artex-dir C:\ARTEX --profile stealth
 ```
 
-### Direct Python CLI
+### Direct Python CLI (standalone checkout)
 
 ```bash
 python3 scripts/artex_kit.py doctor   --artex-dir /opt/ARTEX
@@ -85,16 +95,6 @@ python3 scripts/artex_kit.py install  --artex-dir /opt/ARTEX --profile balanced
 python3 scripts/artex_kit.py status   --artex-dir /opt/ARTEX
 python3 scripts/artex_kit.py audit    --artex-dir /opt/ARTEX
 python3 scripts/artex_kit.py validate
-```
-
-### Combined ARTEX-RAVERSE checkout
-
-From the repository root, the kit lives in `arsenal/` and the platform is the
-current directory:
-
-```bash
-python3 arsenal/scripts/artex_kit.py doctor  --artex-dir .
-python3 arsenal/scripts/artex_kit.py install --artex-dir . --profile balanced
 ```
 
 Restart ARTEX after installing skills or changing `.env` so the skill loader and configuration reload. Custom tools, MCP presets and intercept rules are applied through the API and take effect immediately; refresh the UI if it was open.

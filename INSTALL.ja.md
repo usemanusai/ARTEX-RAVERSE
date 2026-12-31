@@ -116,6 +116,18 @@ docker compose up -d artex
 - ビルド済み GHCR イメージ：`0.7.1` 以降が公開されており、匿名でプルできます。[Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image) を参照してください。
 - Kubernetes：[`deploy/helm/artex`](deploy/helm/artex/README.md) の Helm チャートは、パネル、PostgreSQL、および Kubernetes バックエンドを使用するサンドボックスランナーを実行します。各タスクは独自の Pod で実行され、コンテナランタイムソケットはマウントされません。Kubernetes 1.31 以降、NetworkPolicy を強制できる CNI、および `0.7.2` 以降のイメージが必要です。
 
+## Arsenal Kit（オプション）
+
+`arsenal/` に同梱された [Arsenal Kit](docs/ARSENAL_KIT.md) は、53 個のペンテストスキル、33 個のカスタムツール、11 個の MCP プリセット、6 個のインターセプトルール、5 個の環境プロファイルを追加します。オプションであり、プラットフォームのビルドは変更しません。ARTEX の起動後:
+
+```bash
+python3 arsenal/scripts/artex_kit.py validate
+python3 arsenal/scripts/artex_kit.py doctor --artex-dir .
+python3 arsenal/scripts/artex_kit.py install --artex-dir . --profile balanced
+```
+
+`ARTEX_URL` と `ARTEX_TOKEN`（オペレーター JWT）を設定すると、カスタムツール、MCP プリセット、ルール、スキルの可視性が API 経由で同期されます。トークンなしでもインストーラーはスキルをコピーし `.env` をパッチします。詳細は [docs/ARSENAL_KIT.md](docs/ARSENAL_KIT.md) を参照してください。
+
 ## トラブルシューティング
 
 ### `required variable ARTEX_RUNNER_TOKEN is missing a value`

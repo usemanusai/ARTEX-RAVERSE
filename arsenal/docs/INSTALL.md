@@ -10,6 +10,8 @@
 
 ## 2. Get the kit
 
+In the combined ARTEX-RAVERSE repository the kit is already under `arsenal/`; skip the clone and run the commands below from `arsenal/` with `--artex-dir ..` (or let auto-discovery find the parent checkout). For a standalone kit checkout:
+
 ```bash
 git clone https://github.com/JoasASantos/artex-arsenal-kit.git
 cd artex-arsenal-kit
