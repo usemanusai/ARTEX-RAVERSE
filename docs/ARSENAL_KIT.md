@@ -57,7 +57,7 @@ adapters, a redirector/relay, detection content and a cross-platform installer.
     ├── c2/                       C2 adapters and configs
     ├── redirector/               redirector, relay and MCP bridge
     ├── contrib/                  detection content and hardening
-    ├── scripts/artex_kit.py      installer, validator, doctor, sync
+    ├── scripts/artex_kit.py      installer, validator, doctor, sync, render-docs
     ├── scripts/integrate.sh      one-step offline/API integration
     ├── tests/                    kit unit tests
     ├── docs/                     kit guides

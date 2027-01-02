@@ -102,6 +102,174 @@ def parse_frontmatter(text):
     return None
 
 
+# Generated catalog blocks: the docs list every skill, custom tool and MCP
+# preset from the kit's own files. `render-docs` rewrites the text between
+# each pair of markers; `validate` (and the unit tests) fail when a block is
+# stale, so a new record cannot ship without appearing in the documentation.
+CATALOG_DOCS = (
+    ("README.md", ("skills", "tools", "mcps")),
+    ("docs/SKILLS.md", ("skills",)),
+    ("docs/CUSTOM_TOOLS.md", ("tools-reference",)),
+    ("docs/MCP.md", ("mcps-reference",)),
+)
+
+
+def _catalog_marker(block, edge):
+    return "<!-- catalog:%s:%s -->" % (block, edge)
+
+
+def _md_cell(value):
+    return " ".join(str(value).split()).replace("|", "\\|")
+
+
+def _skill_descriptions(manifest):
+    out = {}
+    for name in manifest.get("skills", []):
+        fm = parse_frontmatter(read_text(ROOT / "skills" / name / "SKILL.md")) or {}
+        out[name] = fm.get("description", "")
+    return out
+
+
+def _custom_tools(manifest):
+    out = {}
+    for name in manifest.get("custom_tools", []):
+        out[name] = json.loads(read_text(ROOT / "custom-tools" / (name + ".json")))
+    return out
+
+
+def _mcp_presets(manifest):
+    by_name = {p.get("name"): p for p in json.loads(read_text(ROOT / "mcps" / "presets.json"))}
+    return [(name, by_name[name]) for name in manifest.get("mcps", []) if name in by_name]
+
+
+def _mcp_target(preset):
+    if preset.get("transport") == "stdio":
+        return " ".join([preset.get("command", "")] + [str(a) for a in preset.get("args", [])]).strip()
+    return preset.get("url") or preset.get("httpUrl") or ""
+
+
+def render_catalog_block(block, manifest=None):
+    manifest = manifest if manifest is not None else load_manifest()
+    rows = []
+    if block == "skills":
+        rows = ["| Skill | What it does |", "| :--- | :--- |"]
+        descriptions = _skill_descriptions(manifest)
+        for name in sorted(descriptions):
+            rows.append("| `%s` | %s |" % (name, _md_cell(descriptions[name])))
+    elif block == "tools":
+        rows = ["| Tool | What it does |", "| :--- | :--- |"]
+        tools = _custom_tools(manifest)
+        for name in sorted(tools):
+            rows.append("| `%s` | %s |" % (name, _md_cell(tools[name].get("description", ""))))
+    elif block == "mcps":
+        rows = ["| Preset | Transport | Command or URL |", "| :--- | :--- | :--- |"]
+        for name, preset in sorted(_mcp_presets(manifest)):
+            rows.append("| `%s` | %s | `%s` |" % (name, preset.get("transport", ""), _md_cell(_mcp_target(preset))))
+    elif block == "tools-reference":
+        rows = ["| Tool | Inputs | What it does |", "| :--- | :--- | :--- |"]
+        tools = _custom_tools(manifest)
+        for name in sorted(tools):
+            tool = tools[name]
+            schema = tool.get("schema") or {}
+            required = set(schema.get("required") or [])
+            inputs = []
+            for prop, spec in (schema.get("properties") or {}).items():
+                spec = spec if isinstance(spec, dict) else {}
+                if "default" in spec:
+                    rendered = "%s=%s" % (prop, json.dumps(spec["default"], ensure_ascii=False))
+                elif prop in required:
+                    rendered = prop
+                else:
+                    rendered = prop + "?"
+                inputs.append("`%s`" % rendered)
+            rows.append("| `%s` | %s | %s |" % (
+                name, ", ".join(inputs) if inputs else "none", _md_cell(tool.get("description", ""))))
+    elif block == "mcps-reference":
+        rows = ["| Preset | Transport | Command / URL | Enabled by default |", "| :--- | :--- | :--- | :--- |"]
+        for name, preset in sorted(_mcp_presets(manifest)):
+            rows.append("| `%s` | %s | `%s` | %s |" % (
+                name, preset.get("transport", ""), _md_cell(_mcp_target(preset)),
+                "yes" if preset.get("enabled") else "no"))
+    else:
+        raise ValueError("unknown catalog block: %s" % block)
+    return "\n".join(rows)
+
+
+def catalog_docs_blocks(manifest=None):
+    manifest = manifest if manifest is not None else load_manifest()
+    blocks = {}
+    for _rel, names in CATALOG_DOCS:
+        for name in names:
+            blocks[name] = render_catalog_block(name, manifest)
+    return blocks
+
+
+def _splice_block(text, block, body):
+    start = _catalog_marker(block, "start")
+    end = _catalog_marker(block, "end")
+    if start not in text or end not in text or text.index(end) < text.index(start):
+        raise ValueError("missing catalog:%s markers" % block)
+    before, rest = text.split(start, 1)
+    _current, after = rest.split(end, 1)
+    return "%s%s\n%s\n%s%s" % (before, start, body, end, after)
+
+
+def render_catalog_docs(dry_run=False):
+    blocks = catalog_docs_blocks()
+    changed = []
+    for rel, names in CATALOG_DOCS:
+        path = ROOT / rel
+        text = read_text(path)
+        updated = text
+        for name in names:
+            updated = _splice_block(updated, name, blocks[name])
+        if updated != text:
+            changed.append(rel)
+            if not dry_run:
+                path.write_text(updated, encoding="utf-8")
+    return changed
+
+
+def catalog_docs_problems(manifest=None, texts=None):
+    """Return every catalog block that is missing, malformed or stale.
+
+    `texts` maps a relative doc path to its text so the tests can prove a
+    tampered block is reported without touching the files on disk.
+    """
+    problems = []
+    try:
+        blocks = catalog_docs_blocks(manifest)
+    except Exception as ex:  # a record that cannot be read is a docs problem too
+        return ["cannot render the catalog: %s" % ex]
+    for rel, names in CATALOG_DOCS:
+        text = texts.get(rel) if texts is not None else read_text(ROOT / rel)
+        if text is None:
+            problems.append("%s: missing" % rel)
+            continue
+        for name in names:
+            start = _catalog_marker(name, "start")
+            end = _catalog_marker(name, "end")
+            if start not in text or end not in text or text.index(end) < text.index(start):
+                problems.append("%s: missing %s / %s markers" % (rel, start, end))
+                continue
+            body = text.split(start, 1)[1].split(end, 1)[0].strip("\n")
+            if body != blocks[name]:
+                problems.append(
+                    "%s: the %s catalog block is out of date; run `python3 scripts/artex_kit.py render-docs`"
+                    % (rel, name))
+    return problems
+
+
+def cmd_render_docs(args):
+    changed = render_catalog_docs(dry_run=args.dry_run)
+    if changed:
+        verb = "would update" if args.dry_run else "updated"
+        ok("%s %s" % (verb, ", ".join(changed)))
+    else:
+        ok("catalog blocks are current")
+    return 0
+
+
 def validate_repo():
     errors = []
     warnings = []
@@ -204,6 +372,7 @@ def validate_repo():
         for pat in SECRET_PATTERNS:
             if re.search(pat, cleaned):
                 errors.append("possible secret matching %s in %s" % (pat, p.relative_to(ROOT)))
+    errors.extend(catalog_docs_problems(manifest))
     return errors, warnings
 
 
@@ -980,6 +1149,7 @@ def build_parser():
         ("status", "show installed kit status"),
         ("audit", "audit ARTEX env/config for fingerprints and hardening gaps"),
         ("context-budget", "report the kit's model-context footprint (skill index, tools, skill bodies)"),
+        ("render-docs", "regenerate the catalog tables in README.md, docs/SKILLS.md, docs/CUSTOM_TOOLS.md and docs/MCP.md from the kit files"),
     ):
         sp = sub.add_parser(name, help=help_text)
         add_common(sp, suppress=True)
@@ -1040,6 +1210,8 @@ def main(argv=None):
         return cmd_audit(args)
     if cmd == "context-budget":
         return cmd_context_budget(args)
+    if cmd == "render-docs":
+        return cmd_render_docs(args)
     if cmd == "apply-env":
         return cmd_apply_env(args)
     if cmd == "install":

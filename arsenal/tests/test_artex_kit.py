@@ -53,6 +53,9 @@ class KitValidationTests(unittest.TestCase):
         presets = json.loads((ROOT / "mcps" / "presets.json").read_text(encoding="utf-8"))
         names = {p.get("name") for p in presets}
         self.assertFalse(names & {"ida-pro-mcp", "binaryninja-mcp"})
+        profiles = json.loads((ROOT / "mcps" / "mcp-profiles.example.json").read_text(encoding="utf-8"))
+        self.assertFalse(set(profiles) & {"ida-pro-mcp", "binaryninja-mcp"},
+                         "runner profile example still lists a paid-only preset")
 
     def test_new_defensive_tools_registered(self):
         m = kit.load_manifest()
@@ -642,6 +645,85 @@ class ComprehensiveCoverageTests(unittest.TestCase):
             for field in ("key", "kind", "schema", "exec", "agents", "enabled"):
                 self.assertIn(field, t, "%s missing %s" % (name, field))
             self.assertIsInstance(t["agents"], list)
+
+
+class CatalogDocsTests(unittest.TestCase):
+    """The documentation lists every skill, custom tool and MCP preset in the kit."""
+
+    def readme(self):
+        return (ROOT / "README.md").read_text(encoding="utf-8")
+
+    def block(self, rel, name):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        start = "<!-- catalog:%s:start -->" % name
+        end = "<!-- catalog:%s:end -->" % name
+        self.assertIn(start, text, "%s missing %s" % (rel, start))
+        self.assertIn(end, text, "%s missing %s" % (rel, end))
+        return text.split(start, 1)[1].split(end, 1)[0]
+
+    def test_catalog_blocks_are_current(self):
+        self.assertEqual(kit.catalog_docs_problems(), [])
+
+    def test_readme_headings_match_manifest_counts(self):
+        m = kit.load_manifest()
+        text = self.readme()
+        self.assertIn("## Skills (%d)" % len(m["skills"]), text)
+        self.assertIn("## Custom tools (%d)" % len(m["custom_tools"]), text)
+        self.assertIn("## MCP presets and integrations (%d)" % len(m["mcps"]), text)
+        self.assertIn("%d MCP presets" % len(m["mcps"]), text)
+        self.assertIn("%d idempotent hardening rules" % len(m["intercept_rules"]), text)
+        self.assertIn("%d environment profiles" % len(m["env_profiles"]), text)
+
+    def test_readme_skills_block_lists_every_skill(self):
+        body = self.block("README.md", "skills")
+        for name in kit.load_manifest()["skills"]:
+            self.assertIn("| `%s` |" % name, body)
+
+    def test_readme_tools_block_lists_every_custom_tool(self):
+        body = self.block("README.md", "tools")
+        for name in kit.load_manifest()["custom_tools"]:
+            self.assertIn("| `%s` |" % name, body)
+
+    def test_readme_mcps_block_lists_every_preset_and_no_retired_one(self):
+        body = self.block("README.md", "mcps")
+        for name in kit.load_manifest()["mcps"]:
+            self.assertIn("| `%s` |" % name, body)
+        for retired in ("ida-pro-mcp", "binaryninja-mcp"):
+            self.assertNotIn("| `%s` |" % retired, body)
+
+    def test_readme_names_every_env_profile_and_rule(self):
+        text = self.readme()
+        m = kit.load_manifest()
+        for profile in m["env_profiles"]:
+            self.assertIn("`%s`" % profile, text, "env profile %s is not in the README" % profile)
+        for rule in m["intercept_rules"]:
+            self.assertIn(rule, text, "rule %s is not in the README" % rule)
+
+    def test_docs_list_every_skill_tool_and_preset(self):
+        m = kit.load_manifest()
+        skills_doc = self.block("docs/SKILLS.md", "skills")
+        for name in m["skills"]:
+            self.assertIn("| `%s` |" % name, skills_doc)
+        tools_doc = self.block("docs/CUSTOM_TOOLS.md", "tools-reference")
+        for name in m["custom_tools"]:
+            self.assertIn("| `%s` |" % name, tools_doc)
+        mcp_doc = self.block("docs/MCP.md", "mcps-reference")
+        for name in m["mcps"]:
+            self.assertIn("| `%s` |" % name, mcp_doc)
+
+    def test_stale_or_missing_block_is_reported(self):
+        texts = {rel: (ROOT / rel).read_text(encoding="utf-8") for rel, _ in kit.CATALOG_DOCS}
+        tampered = dict(texts)
+        tampered["README.md"] = texts["README.md"].replace("| `cookie_audit` |", "| `removed_tool` |", 1)
+        problems = kit.catalog_docs_problems(texts=tampered)
+        self.assertTrue(any("README.md: the tools catalog block is out of date" in p for p in problems), problems)
+        stripped = dict(texts)
+        stripped["docs/MCP.md"] = texts["docs/MCP.md"].replace("<!-- catalog:mcps-reference:start -->", "")
+        problems = kit.catalog_docs_problems(texts=stripped)
+        self.assertTrue(any("docs/MCP.md: missing" in p for p in problems), problems)
+
+    def test_render_docs_reports_no_change_on_a_clean_tree(self):
+        self.assertEqual(kit.render_catalog_docs(dry_run=True), [])
 
 
 class CIConfigTests(unittest.TestCase):
