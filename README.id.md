@@ -49,6 +49,11 @@ menjustifikasinya, dan setiap aksi otonom melewati aturan scope, gerbang persetu
 > **Baru pertama kali menginstal ARTEX?** [INSTALL.md](INSTALL.md) berisi setup Docker tiga perintah,
 > login pertama dengan setup token, dan perbaikan untuk error instalasi yang paling umum.
 
+> **Arsenal kit:** [`arsenal/`](arsenal/) menyertakan ARTEX Arsenal Kit — 53 skill, 33 tool
+> kustom, 11 preset MCP, aturan hardening, adapter C2, redirector, dan installer lintas
+> platform. Lihat [docs/ARSENAL_KIT.md](docs/ARSENAL_KIT.md) untuk tata letak gabungan dan
+> perintahnya.
+
 ## Mulai cepat
 
 ```bash

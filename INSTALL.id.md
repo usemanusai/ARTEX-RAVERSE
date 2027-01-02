@@ -141,6 +141,22 @@ konsol setelahnya.
 - Image GHCR siap pakai: `0.7.1` dan setelahnya sudah terbit dan bisa di-pull tanpa autentikasi;
   lihat [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
 
+## Arsenal kit (opsional)
+
+[Arsenal kit](docs/ARSENAL_KIT.md) yang disertakan di `arsenal/` menambahkan 53 skill pentest,
+33 tool kustom, 11 preset MCP, 6 aturan intercept, dan 5 profil lingkungan. Kit ini opsional
+dan tidak mengubah build platform. Setelah ARTEX berjalan:
+
+```bash
+python3 arsenal/scripts/artex_kit.py validate
+python3 arsenal/scripts/artex_kit.py doctor --artex-dir .
+python3 arsenal/scripts/artex_kit.py install --artex-dir . --profile balanced
+```
+
+Setel `ARTEX_URL` dan `ARTEX_TOKEN` (JWT operator) untuk menyinkronkan tool kustom, preset MCP,
+aturan, dan visibilitas skill melalui API; tanpa token, installer tetap menyalin skill dan
+menambal `.env`. Lihat [docs/ARSENAL_KIT.md](docs/ARSENAL_KIT.md) untuk referensi lengkap.
+
 ## Pemecahan masalah
 
 ### `required variable ARTEX_RUNNER_TOKEN is missing a value`

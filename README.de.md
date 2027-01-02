@@ -50,6 +50,11 @@ belegen, und jede autonome Aktion durchläuft Scope-Regeln, Freigabegates und Bu
 > **Installierst du ARTEX zum ersten Mal?** [INSTALL.md](INSTALL.md) enthält das Docker-Setup mit drei Befehlen,
 > den ersten Login mit dem Setup-Token und Lösungen für die häufigsten Installationsfehler.
 
+> **Arsenal-Kit:** [`arsenal/`](arsenal/) enthält das ARTEX Arsenal Kit — 53 Skills, 33 eigene
+> Tools, 11 MCP-Presets, Härtungsregeln, C2-Adapter, einen Redirector und einen
+> plattformübergreifenden Installer. Siehe [docs/ARSENAL_KIT.md](docs/ARSENAL_KIT.md) für das
+> kombinierte Layout und die Befehle.
+
 ## Schnellstart
 
 ```bash

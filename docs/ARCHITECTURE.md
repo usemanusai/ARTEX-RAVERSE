@@ -83,6 +83,10 @@ refuses a database with applied files it does not ship.
 The frontend lives in `web/` (Next.js 16, React 19) and is embedded into the Go
 binary via `server/webui_embed.go` when built with `-tags embedui`.
 
+The `arsenal/` directory holds the optional [ARTEX Arsenal Kit](ARSENAL_KIT.md): skills, custom
+tools, MCP presets, intercept rules, environment profiles, C2 adapters and a redirector that
+extend ARTEX through its documented extension points without patching the Go source.
+
 ## 3. End-to-end flow: goal → finding with evidence
 
 1. **Task creation.** `server.createTask` → `Manager.CreateTaskWithOptions` writes the
@@ -161,4 +165,5 @@ keep their receipts after the raw capture is gone.
 - `docs/OPS.md` for startup, configuration precedence, backup and key rotation.
 - `docs/vulnerability-traffic-evidence.md` for how a finding keeps its receipts.
 - `docs/traffic-rewrite-rules.md` for the rewrite engine.
+- `docs/ARSENAL_KIT.md` for the in-tree Arsenal Kit (skills, tools, MCP presets, rules, profiles).
 - `scripts/verify.sh` to reproduce the CI checks locally.

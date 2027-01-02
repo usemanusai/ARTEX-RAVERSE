@@ -1,5 +1,7 @@
 # Changelog
 
+> **Combined checkout note:** in ARTEX-RAVERSE the ARTEX platform lives at the repository root and the kit lives under `arsenal/`. References to the bundled `artex/` directory below describe the kit's standalone bundle; the kit itself is unchanged.
+
 ## Unreleased
 
 - Synced the bundled ARTEX core under `artex/` to upstream [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) commit `19b7b3d` (from `9c5069c6`): 83 files updated, 24 added (agent worker/prompt/tools, db, server, traffic, notify, oob, egress-guard, proxyguard, web i18n/components, docs, install scripts). Vendored verbatim — no kit patches to the core.
